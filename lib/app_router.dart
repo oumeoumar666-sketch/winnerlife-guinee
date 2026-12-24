@@ -1,0 +1,127 @@
+import 'package:flutter/material.dart';
+
+import 'casino/aviator_screen.dart';
+import 'casino/roulette_screen.dart';
+import 'casino/slots_screen.dart';
+import 'football/football_screen.dart';
+import 'game/online_chess_screen.dart';
+import 'routes.dart';
+import 'screens/auth_screen.dart';
+import 'screens/competition_screen.dart';
+import 'screens/game_room_screen.dart';
+import 'screens/games_screen.dart';
+import 'screens/gdevelop_game_screen.dart';
+import 'screens/game_history_screen.dart';
+import 'screens/kyc_screen.dart';
+import 'screens/leaderboard_screen.dart';
+import 'screens/main_navigation_screen.dart';
+import 'screens/settings_screen.dart';
+import 'screens/tournament_detail_screen.dart';
+import 'screens/wallet_screen.dart';
+
+/// Table de navigation de l'application.
+class AppRouter {
+  static Route<dynamic> onGenerateRoute(RouteSettings settings) {
+    switch (settings.name) {
+      case AppRoutes.auth:
+        return _page(const AuthScreen(), settings);
+
+      case AppRoutes.kyc:
+        final arguments = settings.arguments;
+        final onboarding = arguments is bool ? arguments : true;
+        return _page(KycVerificationScreen(onboarding: onboarding), settings);
+
+      case AppRoutes.home:
+        return _page(const MainNavigationScreen(), settings);
+
+      case AppRoutes.wallet:
+        final tab = settings.arguments;
+        return _page(WalletScreen(initialTab: tab is int ? tab : 0), settings);
+
+      case AppRoutes.settings:
+        return _page(const SettingsScreen(), settings);
+
+      case AppRoutes.history:
+        return _page(const GameHistoryScreen(), settings);
+
+      case AppRoutes.leaderboard:
+        return _page(const LeaderboardScreen(), settings);
+
+      case AppRoutes.tournament:
+        final id = settings.arguments;
+        if (id is String && id.isNotEmpty) {
+          return _page(TournamentDetailScreen(tournamentId: id), settings);
+        }
+        return _page(const CompetitionScreen(), settings);
+
+      case AppRoutes.gameRoom:
+        final args = settings.arguments;
+        if (args is GameRoomArgs) {
+          return _page(
+            GameRoomScreen(
+              gameId: args.gameId,
+              gameTitle: args.gameTitle,
+              gameType: args.gameType,
+            ),
+            settings,
+          );
+        }
+        return _page(
+          const GameRoomScreen(
+            gameId: 'chess_online',
+            gameTitle: 'Échecs',
+            gameType: 'chess',
+          ),
+          settings,
+        );
+
+      case AppRoutes.onlineChess:
+        final args = settings.arguments;
+        if (args is OnlineChessArgs) {
+          return _page(
+            OnlineChessScreen(gameId: args.gameId, perMoveMs: args.perMoveMs),
+            settings,
+          );
+        }
+        return _page(
+          OnlineChessScreen(gameId: args is String ? args : null),
+          settings,
+        );
+
+      case AppRoutes.roulette:
+        return _page(const RouletteScreen(), settings);
+
+      case AppRoutes.slots:
+        return _page(const SlotsScreen(), settings);
+
+      case AppRoutes.aviator:
+        return _page(const AviatorScreen(), settings);
+
+      case AppRoutes.football:
+        return _page(const FootballScreen(), settings);
+
+      case AppRoutes.gdevelop:
+        final args = settings.arguments;
+        if (args is GDevelopArgs) {
+          return _page(
+            GDevelopGameScreen(gameTitle: args.title, gameUrl: args.url),
+            settings,
+          );
+        }
+        return _page(const GamesScreen(), settings);
+
+      default:
+        return _page(const AuthScreen(), settings);
+    }
+  }
+
+  static MaterialPageRoute<dynamic> _page(
+    Widget child,
+    RouteSettings settings,
+  ) {
+    return MaterialPageRoute<dynamic>(
+      builder: (_) => child,
+      settings: settings,
+    );
+  }
+}

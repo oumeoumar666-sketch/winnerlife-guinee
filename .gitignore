@@ -1,0 +1,98 @@
+# Miscellaneous
+*.class
+*.log
+*.pyc
+*.swp
+.DS_Store
+.atom/
+.build/
+.buildlog/
+.history
+.svn/
+.swiftpm/
+migrate_working_dir/
+
+# IntelliJ related
+*.iml
+*.ipr
+*.iws
+.idea/
+
+# The .vscode folder contains launch configuration and tasks you configure in
+# VS Code which will be stored as documented in the official VS Code docs.
+#.vscode/
+
+# Flutter/Dart/Pub related
+**/doc/api/
+**/ios/Flutter/.last_build_id
+.dart_tool/
+.flutter-plugins-dependencies
+.pub-cache/
+.pub/
+/build/
+/coverage/
+
+# Symbolication related
+app.*.symbols
+
+# Obfuscation related
+app.*.map.json
+
+# Android Studio will place build artifacts here
+/android/app/debug
+/android/app/profile
+/android/app/release
+
+# Widget Preview related
+.widget_preview/
+
+# --- Secrets et fichiers locaux --------------------------------------------
+# Jetons, clés d'API, mots de passe : ne jamais committer les .env réels.
+.env
+**/.env
+**/.env.*
+**/*.env.local
+!**/.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+**/key.properties
+**/local.properties
+**/google-services.json
+**/GoogleService-Info.plist
+
+# --- Dépendances et environnements virtuels --------------------------------
+**/node_modules/
+**/.venv/
+**/venv/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+
+# --- Bases de données et données d'exécution ------------------------------
+*.sqlite
+*.sqlite3
+*.sqlite3-*
+*.db
+ai/data/*
+payments/data/*
+!ai/data/.gitkeep
+!payments/data/.gitkeep
+
+# --- Sauvegardes, caches et sorties de build ------------------------------
+lib_backup_*/
+_backup_*/
+.artifacts/
+.firebase/
+**/.firebase/
+.fb-deploy*.log
+fb-*.log
+functions/node_modules/
+functions/lib/
+
+# Lockfile npm racine vide (le backend et functions ont le leur).
+/package-lock.json
