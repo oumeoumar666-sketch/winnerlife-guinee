@@ -558,14 +558,18 @@ renvoient `duplicated` et les compteurs correspondants.
 Un match peut être importé par le service IA avec
 `POST /api/admin/football/matches/import` (idempotent par couple
 `(source, externalId)`, l'IA utilisant `source = 'espn'`). Corps attendu :
-`{ source, externalId, aiManaged, homeTeam, awayTeam, competition, startsAt,
-markets: { matchResult, doubleChance, totals }, odds: { home, draw, away,
-homeOrDraw, homeOrAway, drawOrAway, over, under }, totalsLine }` ; pour un
-match déjà en cours, `markets` sont tous `false`, aucune cote n'est fournie et
-`live: { homeGoals, awayGoals, minute, period }` est transmis. Un match créé
-par l'IA est marqué `aiManaged`, `source`, `externalId` ; un match saisi
-manuellement (`aiManaged: false`) n'est jamais modifié par l'IA. Un match
-réglé ou annulé n'est jamais rouvert par un ré-import.
+`{ source, externalId, aiManaged, homeTeam, awayTeam, homeTeamLogo, awayTeamLogo,
+competition, startsAt, markets: { matchResult, doubleChance, totals, handicap,
+drawNoBet }, odds: { home, draw, away, homeOrDraw, homeOrAway, drawOrAway, over,
+under, handicapHome, handicapAway, drawNoBetHome, drawNoBetAway }, totalsLine,
+handicapLine, sport }` ; pour un match déjà en cours, `markets` sont tous
+`false`, aucune cote n'est fournie et `live: { homeGoals, awayGoals, minute,
+period }` est transmis. `homeTeamLogo` / `awayTeamLogo` sont facultatifs
+(`null` ou absents = pas de logo) ; sur `PATCH`, absents ils sont conservés et
+`null`/vide les efface. Un match créé par l'IA est marqué `aiManaged`, `source`,
+`externalId` ; un match saisi manuellement (`aiManaged: false`) n'est jamais
+modifié par l'IA. Un match réglé ou annulé n'est jamais rouvert par un
+ré-import.
 
 `POST /api/admin/football/matches/:id/live` pousse
 `{ homeGoals, awayGoals, minute, period }` (score 0 à 30, minute 0 à 130,
@@ -581,12 +585,19 @@ backend reste utilisable et les routes `/api/admin/ai/*` répondent
 
 Le service IA vit dans `../ai` (FastAPI + httpx + SQLite, port local 8010,
 `Authorization: Bearer AI_SERVICE_TOKEN`). Il interroge l'API publique ESPN
-(sans clé payante) pour les huit compétitions de l'onglet Compétition
-(`eng.1`, `fra.1`, `ger.1`, `esp.1`, `ita.1`, `uefa.champions`,
-`uefa.europa`, `uefa.europa.conf`), convertit les cotes américaines en cotes
-décimales, dérive la double chance avec marge, puis appelle les routes admin
-du backend avec l'en-tête `x-admin-actor: IA WinnerLife`. Le backend demeure
-l'unique autorité sur les matchs, cotes, soldes et gains.
+(sans clé payante) pour les 25 compétitions de l'onglet Compétition
+(21 football : `eng.1`, `fra.1`, `ger.1`, `esp.1`, `ita.1`, `uefa.champions`,
+`uefa.europa`, `uefa.europa.conf`, `eng.2`, `eng.fa`, `ita.2`, `esp.2`,
+`fra.2`, `ned.1`, `por.1`, `tur.1`, `bel.1`, `sco.1`, `mex.1`, `ksa.1`,
+`caf.champions` ; 2 basket : `nba`, `mens-college-basketball` ; 2 football
+américain : `nfl`, `college-football`), convertit les cotes américaines en
+cotes décimales, dérive la double chance avec marge, puis appelle les routes
+admin du backend avec l'en-tête `x-admin-actor: IA WinnerLife`. Les matchs
+portent aussi les logos officiels des équipes (`homeTeamLogo`, `awayTeamLogo`,
+URL `http(s)` de 500 caractères max validées par `normalizeTeamLogo`, colonnes
+`home_team_logo` / `away_team_logo`) exposés dans la liste publique, les fiches
+et les paris (`matchSummary`). Le backend demeure l'unique autorité sur les
+matchs, cotes, soldes et gains.
 
 Le backend relaie `/api/admin/ai/status`, `/config` (`GET`/`PATCH`), `/pause`,
 `/resume`, `/run`, `/actions` et `/events` vers `AI_SERVICE_URL` en ajoutant

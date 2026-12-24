@@ -34,16 +34,19 @@ Application Flutter de jeux multijoueur et de tournois en francs guinéens
 - Aviator en temps réel (Socket.IO) : manche, multiplicateur et paris des
   joueurs diffusés en direct, encaissement automatique personnalisé, mise
   automatique à chaque manche et historique des crashs, avec secours HTTP ;
-- paris sportifs football en GNF : matchs saisis par l'administration, marchés
-  1X2, double chance et plus/moins de buts activables par match, paris simples
-  et **combinés de 2 à 8 matchs** (une seule mise, cote produit plafonnée à
+- paris sportifs multi-sports en GNF : **25 compétitions** (21 football,
+  2 basketball, 2 football américain) suivies par l'IA ESPN ou saisies par
+  l'administration, logos officiels des équipes sur les cartes, la fiche du
+  match, les paris et les combinés, marchés 1X2, double chance, plus/moins,
+  handicap et match nul remboursé selon le sport, paris simples et
+  **combinés de 2 à 8 matchs** (une seule mise, cote produit plafonnée à
   1000,00), cotes figées et gains réglés côté serveur, mise débitée à la
   validation et remboursée si le match est annulé ;
-- onglet Compétition limité aux 8 compétitions de paris sportifs (championnats
-  anglais, français, allemand, espagnol et italien, Ligue des champions, Ligue
-  Conférence et Ligue Europa) ; les compétitions d'échecs se jouent dans le jeu
-  Échecs ; aucun espace administrateur dans l'application joueur, la gestion
-  reste dans le client séparé `StudioProjects/gestion` ;
+- onglet Compétition en trois sections (Football 21, Basketball 2, Football
+  américain 2) : toucher une compétition ouvre ses matchs ; les compétitions
+  d'échecs se jouent dans le jeu Échecs ; aucun espace administrateur dans
+  l'application joueur, la gestion reste dans le client séparé
+  `StudioProjects/gestion` ;
 - interface « Nuit d'Or » : fond nocturne, accents dorés et quatre univers
   illustrés (roulette, échecs, Aviator, machine à sous) ; l'accueil lit
   `/api/settings/public` et s'adapte aux décisions de Gestion WinnerLife :
@@ -308,11 +311,17 @@ tick. Le serveur décide de tout :
 
 L'écran Jeux propose une section **Paris sportifs** avec une carte
 **Football** (`/games/football`), et l'accueil un raccourci **Football**. L'onglet
-**Compétition** ne liste que les compétitions de paris sportifs : Premier
-League, Ligue 1, Bundesliga, LaLiga, Serie A, Ligue des champions, Ligue
-Conférence et Ligue Europa ; toucher une compétition ouvre les matchs de
-football correspondants. Les compétitions d'échecs se trouvent dans le jeu
-**Échecs** (salon de partie), pas dans l'onglet Compétition.
+**Compétition** liste les **25 compétitions** de paris sportifs en trois
+sections : **Football** (21 : Premier League, Ligue 1, Bundesliga, LaLiga,
+Serie A, Ligue des champions, Ligue Europa, Ligue Conférence, Championship,
+FA Cup, Serie B, LaLiga 2, Ligue 2, Eredivisie, Primeira Liga, Süper Lig,
+Belgian Pro League, Scottish Premiership, Liga MX, Saudi Pro League et CAF
+Champions League), **Basketball** (NBA, NCAA Men’s Basketball) et **Football
+américain** (NFL, NCAA Football) ; toucher une compétition ouvre ses matchs
+avec le filtre de sport correspondant. Les compétitions d'échecs se trouvent
+dans le jeu **Échecs** (salon de partie), pas dans l'onglet Compétition. Les
+logos officiels des clubs et équipes fournis par ESPN apparaissent sur les
+cartes de match, la fiche, les paris et le combiné (repli neutre sans logo).
 
 La liste des matchs se filtre par statut (à venir, en direct, ouverts,
 clôturés, réglés, annulés), la fiche d'un match affiche les marchés activés

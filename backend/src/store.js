@@ -5609,6 +5609,8 @@ class PostgresStore {
       sport: row.sport ?? 'football',
       homeTeam: row.home_team,
       awayTeam: row.away_team,
+      homeTeamLogo: row.home_team_logo ?? null,
+      awayTeamLogo: row.away_team_logo ?? null,
       competition: row.competition ?? null,
       startsAt: row.starts_at,
       status: row.status,
@@ -5821,9 +5823,11 @@ class PostgresStore {
           away_odds_milli, home_or_draw_odds_milli, home_or_away_odds_milli,
           draw_or_away_odds_milli, over_odds_milli, under_odds_milli,
           handicap_home_odds_milli, handicap_away_odds_milli,
-          draw_no_bet_home_odds_milli, draw_no_bet_away_odds_milli)
+          draw_no_bet_home_odds_milli, draw_no_bet_away_odds_milli,
+          home_team_logo, away_team_logo)
        values ($1, $2, $3, $4, $5, $6, 'open', $7, $8, $9, $10, $11, $12, $13,
-               $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
+               $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25,
+               $26, $27)
        returning *`,
       [
         newId('match'),
@@ -5851,6 +5855,8 @@ class PostgresStore {
         odds.handicapAway,
         odds.drawNoBetHome,
         odds.drawNoBetAway,
+        fields.homeTeamLogo ?? null,
+        fields.awayTeamLogo ?? null,
       ],
     );
     return this._mapFootballMatch(result.rows[0]);
@@ -5946,6 +5952,8 @@ class PostgresStore {
                     handicap_away_odds_milli = $22,
                     draw_no_bet_home_odds_milli = $23,
                     draw_no_bet_away_odds_milli = $24,
+                    home_team_logo = $25,
+                    away_team_logo = $26,
                     updated_at = now()
               where id = $1
               returning *`,
@@ -5974,6 +5982,8 @@ class PostgresStore {
               odds.handicapAway,
               odds.drawNoBetHome,
               odds.drawNoBetAway,
+              fields.homeTeamLogo ?? null,
+              fields.awayTeamLogo ?? null,
             ],
           );
           row = updated.rows[0];
@@ -6037,10 +6047,10 @@ class PostgresStore {
             draw_no_bet_home_odds_milli, draw_no_bet_away_odds_milli,
             source, external_id, ai_managed,
             live_home_goals, live_away_goals, live_minute, live_period,
-            live_updated_at, closed_at)
+            live_updated_at, closed_at, home_team_logo, away_team_logo)
          values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
                  $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
-                 $27, $28, $29, $30, $31, $32, $33, $34, $35)
+                 $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37)
          returning *`,
         [
           id,
@@ -6078,6 +6088,8 @@ class PostgresStore {
           live ? live.period : null,
           live ? live.updatedAt : null,
           closedAt,
+          fields.homeTeamLogo ?? null,
+          fields.awayTeamLogo ?? null,
         ],
       );
       return { match: this._mapFootballMatch(inserted.rows[0]), created: true };
@@ -6183,6 +6195,8 @@ class PostgresStore {
                 handicap_away_odds_milli = $22,
                 draw_no_bet_home_odds_milli = $23,
                 draw_no_bet_away_odds_milli = $24,
+                home_team_logo = $25,
+                away_team_logo = $26,
                 updated_at = now()
           where id = $1
           returning *`,
@@ -6211,6 +6225,8 @@ class PostgresStore {
           odds.handicapAway,
           odds.drawNoBetHome,
           odds.drawNoBetAway,
+          fields.homeTeamLogo ?? null,
+          fields.awayTeamLogo ?? null,
         ],
       );
       return this._mapFootballMatch(updated.rows[0]);

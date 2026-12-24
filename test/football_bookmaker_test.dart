@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:winnerlife/api_service.dart';
 import 'package:winnerlife/football/football_logic.dart';
 import 'package:winnerlife/football/football_screen.dart';
+import 'package:winnerlife/football/football_style.dart';
 
 String _futureIso() =>
     DateTime.now().toUtc().add(const Duration(hours: 2)).toIso8601String();
@@ -39,6 +40,8 @@ Map<String, dynamic> _match({
   String awayTeam = 'Hafia FC',
   String competition = 'Ligue 1 Guinée',
   String? sport,
+  String? homeTeamLogo,
+  String? awayTeamLogo,
   String? startsAt,
   bool undated = false,
   Map<String, dynamic>? markets,
@@ -47,6 +50,8 @@ Map<String, dynamic> _match({
     'id': id,
     'homeTeam': homeTeam,
     'awayTeam': awayTeam,
+    'homeTeamLogo': ?homeTeamLogo,
+    'awayTeamLogo': ?awayTeamLogo,
     'competition': competition,
     'sport': ?sport,
     'startsAt': undated ? null : (startsAt ?? _futureIso()),
@@ -72,6 +77,8 @@ Map<String, dynamic> _bet({
   int potentialPayoutGNF = 1850,
   int payoutGNF = 0,
   int netGNF = 0,
+  String? homeTeamLogo,
+  String? awayTeamLogo,
 }) {
   return {
     'id': id,
@@ -94,6 +101,8 @@ Map<String, dynamic> _bet({
       'id': 'match_1',
       'homeTeam': 'Horoya AC',
       'awayTeam': 'Hafia FC',
+      'homeTeamLogo': ?homeTeamLogo,
+      'awayTeamLogo': ?awayTeamLogo,
       'competition': 'Ligue 1 Guinée',
       'startsAt': _futureIso(),
       'status': status == 'pending' ? 'open' : 'settled',
@@ -943,6 +952,212 @@ void main() {
         expect(
           find.textContaining('Handicap Celtics (+2,5) · cote 1,91'),
           findsOneWidget,
+        );
+
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump();
+      }, () => client);
+    },
+  );
+
+  testWidgets(
+    'les logos d’équipe s’affichent sur la carte, la fiche, les paris et le combiné',
+    (tester) async {
+      tester.view.physicalSize = const Size(420, 1800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      const homeLogo =
+          'https://a.espncdn.com/i/teamlogos/soccer/500/358.png';
+      const awayLogo =
+          'https://a.espncdn.com/i/teamlogos/soccer/500/382.png';
+      const homeLogo2 =
+          'https://a.espncdn.com/i/teamlogos/soccer/500/83.png';
+      const awayLogo2 =
+          'https://a.espncdn.com/i/teamlogos/soccer/500/86.png';
+      final match = _match(homeTeamLogo: homeLogo, awayTeamLogo: awayLogo);
+      final match2 = _match(
+        id: 'match_2',
+        homeTeam: 'Barcelona',
+        awayTeam: 'Real Madrid',
+        competition: 'LaLiga',
+        homeTeamLogo: homeLogo2,
+        awayTeamLogo: awayLogo2,
+      );
+      final singleBet = _bet(
+        id: 'b_single',
+        status: 'pending',
+        selectionLabel: 'Victoire Horoya AC',
+        homeTeamLogo: homeLogo,
+        awayTeamLogo: awayLogo,
+      );
+      final comboBet = {
+        'id': 'b_combo',
+        'type': 'combo',
+        'matchId': '',
+        'market': 'combo',
+        'selection': 'combo',
+        'selectionLabel': 'Combiné (2)',
+        'odds': 3.2,
+        'line': null,
+        'stakeGNF': 1000,
+        'potentialPayoutGNF': 3200,
+        'status': 'pending',
+        'payoutGNF': 0,
+        'netGNF': 0,
+        'balanceAfterGNF': 49000,
+        'createdAt': '2026-12-20T17:00:00.000Z',
+        'settledAt': null,
+        'legs': [
+          {
+            'matchId': 'match_leg',
+            'position': 0,
+            'market': 'matchResult',
+            'selection': 'home',
+            'selectionLabel': 'Victoire Horoya AC',
+            'odds': 1.85,
+            'line': null,
+            'status': 'pending',
+            'settledAt': null,
+            'match': {
+              'id': 'match_leg',
+              'homeTeam': 'Horoya AC',
+              'awayTeam': 'Hafia FC',
+              'homeTeamLogo': homeLogo,
+              'awayTeamLogo': awayLogo,
+              'competition': 'Ligue 1 Guinée',
+              'sport': 'football',
+              'status': 'open',
+            },
+          },
+        ],
+      };
+
+      final client = MockClient((request) async {
+        final path = request.url.path;
+        if (path == '/api/wallet/user_1') {
+          return _json({'success': true, 'balanceGNF': 50000});
+        }
+        if (path == '/api/football/matches') {
+          return _json({
+            'success': true,
+            'matches': [match, match2],
+          });
+        }
+        if (path == '/api/football/matches/match_1') {
+          return _json({'success': true, 'match': match});
+        }
+        if (path == '/api/football/bets/mine') {
+          return _json({
+            'success': true,
+            'balanceGNF': 50000,
+            'bets': [singleBet, comboBet],
+          });
+        }
+        return _json({'success': false, 'error': 'Route inconnue'}, status: 404);
+      });
+
+      await http.runWithClient(() async {
+        await tester.pumpWidget(const MaterialApp(home: FootballScreen()));
+        await tester.pumpAndSettle();
+
+        FootballTeamLogo logoAt(String key) =>
+            tester.widget<FootballTeamLogo>(find.byKey(Key(key)));
+
+        // Cartes de match.
+        expect(
+          logoAt('football-card-home-logo-match_1').url,
+          homeLogo,
+        );
+        expect(
+          logoAt('football-card-away-logo-match_1').url,
+          awayLogo,
+        );
+        expect(
+          logoAt('football-card-home-logo-match_2').url,
+          homeLogo2,
+        );
+        expect(
+          logoAt('football-card-away-logo-match_2').url,
+          awayLogo2,
+        );
+
+        // Coupon : deux cotes 1 pour ouvrir le mode combiné.
+        for (final id in ['match_1', 'match_2']) {
+          final quick = find.byKey(Key('football-quick-odd-$id-home'));
+          await tester.ensureVisible(quick);
+          await tester.pumpAndSettle();
+          await tester.tap(quick);
+          await tester.pumpAndSettle();
+        }
+        await tester.tap(find.byKey(const Key('football-combo-bar')));
+        await tester.pumpAndSettle();
+        expect(
+          logoAt('football-combo-home-logo-match_1').url,
+          homeLogo,
+        );
+        expect(
+          logoAt('football-combo-away-logo-match_1').url,
+          awayLogo,
+        );
+        expect(
+          logoAt('football-combo-home-logo-match_2').url,
+          homeLogo2,
+        );
+        expect(
+          logoAt('football-combo-away-logo-match_2').url,
+          awayLogo2,
+        );
+
+        // Mode simple : chaque carte de pari simple garde ses logos.
+        await tester.tap(find.byKey(const Key('football-slip-mode-single')));
+        await tester.pumpAndSettle();
+        expect(
+          logoAt('football-single-home-logo-match_1').url,
+          homeLogo,
+        );
+        expect(
+          logoAt('football-single-away-logo-match_1').url,
+          awayLogo,
+        );
+        expect(
+          logoAt('football-single-home-logo-match_2').url,
+          homeLogo2,
+        );
+        expect(
+          logoAt('football-single-away-logo-match_2').url,
+          awayLogo2,
+        );
+        await tester.tap(find.byKey(const Key('football-combo-close')));
+        await tester.pumpAndSettle();
+
+        // Fiche du match.
+        await tester.tap(find.text('Horoya AC'));
+        await tester.pumpAndSettle();
+        expect(logoAt('football-match-home-logo').url, homeLogo);
+        expect(logoAt('football-match-away-logo').url, awayLogo);
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+
+        // Mes paris : pari simple et jambe de combiné.
+        await tester.tap(find.text('Mes paris'));
+        await tester.pumpAndSettle();
+        expect(
+          logoAt('football-bet-home-logo-b_single').url,
+          homeLogo,
+        );
+        expect(
+          logoAt('football-bet-away-logo-b_single').url,
+          awayLogo,
+        );
+        expect(
+          logoAt('football-leg-home-logo-match_leg').url,
+          homeLogo,
+        );
+        expect(
+          logoAt('football-leg-away-logo-match_leg').url,
+          awayLogo,
         );
 
         await tester.pumpWidget(const SizedBox());

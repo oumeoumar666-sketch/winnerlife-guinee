@@ -278,6 +278,8 @@ create table if not exists football_matches (
   sport                   text not null default 'football',
   home_team               text not null,
   away_team               text not null,
+  home_team_logo          text,
+  away_team_logo          text,
   competition             text,
   starts_at               timestamptz not null,
   status                  text not null default 'open', -- open | closed | live | settled | cancelled
@@ -339,6 +341,8 @@ alter table football_matches add column if not exists handicap_home_odds_milli i
 alter table football_matches add column if not exists handicap_away_odds_milli int;
 alter table football_matches add column if not exists draw_no_bet_home_odds_milli int;
 alter table football_matches add column if not exists draw_no_bet_away_odds_milli int;
+alter table football_matches add column if not exists home_team_logo text;
+alter table football_matches add column if not exists away_team_logo text;
 
 create index if not exists football_matches_status_idx
   on football_matches (status, starts_at);

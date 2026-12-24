@@ -397,6 +397,8 @@ class AiEngine:
             "sport": sport,
             "homeTeam": match.home_team,
             "awayTeam": match.away_team,
+            "homeTeamLogo": match.home_logo,
+            "awayTeamLogo": match.away_logo,
             "competition": match.league_label,
             "startsAt": _iso_dt(match.starts_at),
             "markets": {
@@ -425,6 +427,8 @@ class AiEngine:
             "sport": match.sport or "football",
             "homeTeam": match.home_team,
             "awayTeam": match.away_team,
+            "homeTeamLogo": match.home_logo,
+            "awayTeamLogo": match.away_logo,
             "competition": match.league_label,
             "startsAt": _iso_dt(match.starts_at),
             "markets": {
@@ -453,6 +457,14 @@ class AiEngine:
         if existing.get("homeTeam") != payload.get("homeTeam"):
             return True
         if existing.get("awayTeam") != payload.get("awayTeam"):
+            return True
+        if (existing.get("homeTeamLogo") or "") != (
+            payload.get("homeTeamLogo") or ""
+        ):
+            return True
+        if (existing.get("awayTeamLogo") or "") != (
+            payload.get("awayTeamLogo") or ""
+        ):
             return True
         if (existing.get("competition") or "") != (payload.get("competition") or ""):
             return True

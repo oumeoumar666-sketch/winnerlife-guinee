@@ -910,17 +910,28 @@ class _MatchHeader extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               Expanded(
-                child: Text(
-                  match.homeTeam,
-                  textAlign: TextAlign.center,
-                  maxLines: 3,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: AppColors.cream,
-                    fontSize: 16,
-                    fontWeight: FontWeight.w900,
-                    height: 1.2,
-                  ),
+                child: Column(
+                  children: [
+                    FootballTeamLogo(
+                      key: const Key('football-match-home-logo'),
+                      url: match.homeTeamLogo,
+                      sport: match.sport,
+                      size: 46,
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      match.homeTeam,
+                      textAlign: TextAlign.center,
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: AppColors.cream,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w900,
+                        height: 1.2,
+                      ),
+                    ),
+                  ],
                 ),
               ),
               Padding(
@@ -949,17 +960,28 @@ class _MatchHeader extends StatelessWidget {
                 ),
               ),
               Expanded(
-                child: Text(
-                  match.awayTeam,
-                  textAlign: TextAlign.center,
-                  maxLines: 3,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: AppColors.cream,
-                    fontSize: 16,
-                    fontWeight: FontWeight.w900,
-                    height: 1.2,
-                  ),
+                child: Column(
+                  children: [
+                    FootballTeamLogo(
+                      key: const Key('football-match-away-logo'),
+                      url: match.awayTeamLogo,
+                      sport: match.sport,
+                      size: 46,
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      match.awayTeam,
+                      textAlign: TextAlign.center,
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: AppColors.cream,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w900,
+                        height: 1.2,
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ],

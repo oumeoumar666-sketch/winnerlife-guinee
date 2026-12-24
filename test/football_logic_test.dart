@@ -11,12 +11,18 @@ Map<String, dynamic> matchJson({
   Map<String, dynamic>? result,
   Map<String, dynamic>? markets,
   String? cancelReason,
+  String? homeTeamLogo,
+  String? awayTeamLogo,
+  String? sport,
 }) {
   return {
     'id': 'match_1',
     'homeTeam': 'Horoya AC',
     'awayTeam': 'Hafia FC',
+    'homeTeamLogo': homeTeamLogo,
+    'awayTeamLogo': awayTeamLogo,
     'competition': 'Ligue 1 Guinée',
+    'sport': ?sport,
     'startsAt': startsAt,
     'status': status,
     'bettingOpen': bettingOpen,
@@ -1093,6 +1099,120 @@ void main() {
       );
       expect(dnb.label, 'Victoire Horoya AC (nul remboursé)');
       expect(dnb.line, isNull);
+    });
+  });
+
+  group('logos d’équipe', () {
+    const homeLogo = 'https://a.espncdn.com/i/teamlogos/soccer/500/358.png';
+    const awayLogo = 'http://example.com/team/away.png';
+
+    test('les URL http(s) sont lues, nettoyées et validées', () {
+      final match = FootballMatch.fromJson(
+        matchJson(
+          homeTeamLogo: '  $homeLogo  ',
+          awayTeamLogo: awayLogo,
+        ),
+      )!;
+      expect(match.homeTeamLogo, homeLogo);
+      expect(match.awayTeamLogo, awayLogo);
+
+      final tooLong = 'https://example.com/${'a' * 500}.png';
+      for (final invalid in <dynamic>[
+        null,
+        '',
+        '   ',
+        'javascript:alert(1)',
+        'ftp://example.com/logo.png',
+        'https://',
+        '/logos/team.png',
+        'https://example.com/logo .png',
+        42,
+        tooLong,
+      ]) {
+        final parsed = FootballMatch.fromJson({
+          ...matchJson(),
+          'homeTeamLogo': invalid,
+          'awayTeamLogo': invalid,
+        })!;
+        expect(parsed.homeTeamLogo, isNull, reason: '$invalid');
+        expect(parsed.awayTeamLogo, isNull, reason: '$invalid');
+      }
+    });
+
+    test('les résumés de pari et le combiné conservent les logos', () {
+      final betMatch = FootballBetMatch.fromJson({
+        'id': 'match_1',
+        'homeTeam': 'Arsenal',
+        'awayTeam': 'Chelsea',
+        'homeTeamLogo': homeLogo,
+        'awayTeamLogo': awayLogo,
+        'status': 'open',
+      })!;
+      expect(betMatch.homeTeamLogo, homeLogo);
+      expect(betMatch.awayTeamLogo, awayLogo);
+
+      final bet = FootballBet.fromJson({
+        'id': 'bet_1',
+        'matchId': 'match_1',
+        'market': 'matchResult',
+        'selection': 'home',
+        'selectionLabel': 'Victoire Arsenal',
+        'odds': 1.9,
+        'stakeGNF': 1000,
+        'potentialPayoutGNF': 1900,
+        'status': 'pending',
+        'match': {
+          'id': 'match_1',
+          'homeTeam': 'Arsenal',
+          'awayTeam': 'Chelsea',
+          'homeTeamLogo': homeLogo,
+          'awayTeamLogo': awayLogo,
+          'status': 'open',
+        },
+      })!;
+      expect(bet.match?.homeTeamLogo, homeLogo);
+      expect(bet.match?.awayTeamLogo, awayLogo);
+
+      final combo = FootballBet.fromJson({
+        'id': 'combo_1',
+        'type': 'combo',
+        'market': 'combo',
+        'selection': 'combo',
+        'selectionLabel': 'Combiné (2)',
+        'odds': 3.5,
+        'stakeGNF': 1000,
+        'potentialPayoutGNF': 3500,
+        'status': 'pending',
+        'legs': [
+          {
+            'matchId': 'match_1',
+            'position': 0,
+            'market': 'matchResult',
+            'selection': 'home',
+            'selectionLabel': 'Victoire Arsenal',
+            'odds': 1.9,
+            'status': 'pending',
+            'match': {
+              'id': 'match_1',
+              'homeTeam': 'Arsenal',
+              'awayTeam': 'Chelsea',
+              'homeTeamLogo': homeLogo,
+              'awayTeamLogo': awayLogo,
+              'status': 'open',
+            },
+          },
+        ],
+      })!;
+      expect(combo.legs.single.match?.homeTeamLogo, homeLogo);
+      expect(combo.legs.single.match?.awayTeamLogo, awayLogo);
+
+      final match = FootballMatch.fromJson(
+        matchJson(homeTeamLogo: homeLogo, awayTeamLogo: awayLogo),
+      )!;
+      final option = footballQuick1x2(match).first.option;
+      final selection = FootballComboSelection.fromMatch(match, option);
+      expect(selection.homeTeamLogo, homeLogo);
+      expect(selection.awayTeamLogo, awayLogo);
     });
   });
 }

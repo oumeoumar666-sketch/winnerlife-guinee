@@ -8,6 +8,7 @@ import httpx
 from app.espn import (
     SPORT_AMERICAN_FOOTBALL,
     SPORT_BASKETBALL,
+    SPORT_FOOTBALL,
     STATE_CANCELLED,
     STATE_FINISHED,
     STATE_LIVE,
@@ -20,10 +21,15 @@ from app.espn import (
 )
 
 
-def _competitor(home_away: str, name: str, score=None, linescores=None):
+def _competitor(
+    home_away: str, name: str, score=None, linescores=None, logo=None
+):
+    team = {"displayName": name}
+    if logo is not None:
+        team["logo"] = logo
     competitor = {
         "homeAway": home_away,
-        "team": {"displayName": name},
+        "team": team,
     }
     if score is not None:
         competitor["score"] = str(score)
@@ -50,6 +56,8 @@ def _event(
     home_lines=None,
     away_lines=None,
     odds=None,
+    home_logo=None,
+    away_logo=None,
 ):
     competition = {
         "status": {
@@ -65,8 +73,8 @@ def _event(
             },
         },
         "competitors": [
-            _competitor("home", home, home_score, home_lines),
-            _competitor("away", away, away_score, away_lines),
+            _competitor("home", home, home_score, home_lines, logo=home_logo),
+            _competitor("away", away, away_score, away_lines, logo=away_logo),
         ],
     }
     if odds is not None:
@@ -252,6 +260,24 @@ class OddsConversionTests(unittest.TestCase):
         self.assertIsNone(match.odds.home)
         self.assertIsNone(match.odds.totals_line)
 
+    def test_team_logos_are_parsed_and_validated(self):
+        home_logo = "https://a.espncdn.com/i/teamlogos/soccer/500/358.png"
+        away_logo = "https://a.espncdn.com/i/teamlogos/soccer/500/379.png"
+        match = _parse([_event(home_logo=home_logo, away_logo=away_logo)])[0]
+        self.assertEqual(match.home_logo, home_logo)
+        self.assertEqual(match.away_logo, away_logo)
+        # Absent ou invalide : None (jamais d'URL non http(s)).
+        match = _parse([_event(home_logo="javascript:alert(1)", away_logo=" ")])[0]
+        self.assertIsNone(match.home_logo)
+        self.assertIsNone(match.away_logo)
+        # Repli sur `team.logos[0].href`.
+        event = _event()
+        competitors = event["competitions"][0]["competitors"]
+        competitors[0]["team"]["logos"] = [{"href": home_logo}]
+        match = _parse([event])[0]
+        self.assertEqual(match.home_logo, home_logo)
+        self.assertIsNone(match.away_logo)
+
     def test_match_without_home_or_away_is_ignored(self):
         broken = _event()
         broken["competitions"][0]["competitors"] = broken["competitions"][0]["competitors"][:1]
@@ -380,8 +406,12 @@ class OddsConversionTests(unittest.TestCase):
 
     def test_sport_for_league(self):
         self.assertEqual(sport_for_league("eng.1"), "football")
+        self.assertEqual(sport_for_league("eng.2"), "football")
+        self.assertEqual(sport_for_league("uefa.europa.conf"), "football")
         self.assertEqual(sport_for_league("nba"), "basketball")
         self.assertEqual(sport_for_league("nfl"), "american_football")
+        self.assertEqual(sport_for_league("mens-college-basketball"), "basketball")
+        self.assertEqual(sport_for_league("college-football"), "american_football")
 
 
 class LiveAndSettlementParsingTests(unittest.TestCase):
@@ -542,6 +572,61 @@ class EspnClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(matches[0].league_label, "NFL")
         self.assertIn("/football/nfl/scoreboard", seen["url"])
         self.assertIn("dates=20261224", seen["url"])
+
+    async def test_fetch_championship_routes_to_soccer_endpoint(self):
+        seen = {}
+
+        def handler(request):
+            seen["url"] = str(request.url)
+            return httpx.Response(200, json={"events": [_event(odds=_odds())]})
+
+        client = EspnClient(transport=httpx.MockTransport(handler))
+        matches = await client.fetch_league(
+            "eng.2", day=datetime(2026, 12, 26, tzinfo=timezone.utc)
+        )
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0].sport, SPORT_FOOTBALL)
+        self.assertEqual(matches[0].league_label, "Championship")
+        self.assertIn("/soccer/eng.2/scoreboard", seen["url"])
+
+    async def test_fetch_ncaa_basketball_routes_to_college_endpoint(self):
+        seen = {}
+
+        def handler(request):
+            seen["url"] = str(request.url)
+            return httpx.Response(
+                200, json={"events": [_event(odds=_basketball_odds())]}
+            )
+
+        client = EspnClient(transport=httpx.MockTransport(handler))
+        matches = await client.fetch_league(
+            "mens-college-basketball",
+            day=datetime(2026, 12, 29, tzinfo=timezone.utc),
+        )
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0].sport, SPORT_BASKETBALL)
+        self.assertEqual(matches[0].league_label, "NCAA Men’s Basketball")
+        self.assertIn(
+            "/basketball/mens-college-basketball/scoreboard", seen["url"]
+        )
+        self.assertIn("dates=20261229", seen["url"])
+
+    async def test_fetch_ncaa_football_routes_to_college_endpoint(self):
+        seen = {}
+
+        def handler(request):
+            seen["url"] = str(request.url)
+            return httpx.Response(200, json={"events": [_event(odds=_odds())]})
+
+        client = EspnClient(transport=httpx.MockTransport(handler))
+        matches = await client.fetch_league(
+            "college-football", day=datetime(2027, 1, 2, tzinfo=timezone.utc)
+        )
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0].sport, SPORT_AMERICAN_FOOTBALL)
+        self.assertEqual(matches[0].league_label, "NCAA Football")
+        self.assertIn("/football/college-football/scoreboard", seen["url"])
+        self.assertIn("dates=20270102", seen["url"])
 
 
 if __name__ == "__main__":
