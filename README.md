@@ -1,0 +1,482 @@
+# WinnerLife Guinée
+
+Application Flutter de jeux multijoueur et de tournois en francs guinéens
+(GNF), avec un backend Node/Express + PostgreSQL. Elle cible Android, le web
+(PC et iPhone via le navigateur) et iOS (application native iPhone).
+
+## Fonctionnalités
+
+- disponible sur Android, sur PC dans le navigateur, et sur iPhone (application
+  iOS ou site web ajouté à l'écran d'accueil) ;
+- connexion ou inscription par e-mail avec code à 6 chiffres (la connexion SMS
+  reste présente mais est momentanément suspendue) ;
+- session conservée entre deux lancements de l'application ;
+- profil réel enrichi : statut KYC, copie des coordonnées, activité football
+  (paris gagnés/perdus, mises et bilan) et accès rapide au portefeuille ; solde
+  du portefeuille, dépôt Mobile Money par code USSD ouvert depuis
+  l'application, puis saisie de l'identifiant de transaction ;
+- retrait Mobile Money ;
+- historique des transactions ;
+- vérification d'identité (KYC) : photo de la pièce envoyée au serveur,
+  numéro Mobile Money pour les dépôts/retraits, contrôle par un opérateur,
+  retraits bloqués tant que le dossier n'est pas validé (en production) ;
+- journal d'audit administrateur : confirmations de paiement, décisions KYC,
+  consultations de pièces, blocages et opérations de tournoi horodatés avec
+  l'opérateur déclaré et le résultat ;
+- historique des parties terminées, statistiques personnelles et classement
+  général ;
+- tournois chargés depuis l'API, détail et inscription avec débit validé par
+  le serveur ;
+- partie d'échecs en ligne arbitrée côté serveur (Socket.IO) : coups, roque,
+  prise en passant, promotion, échec et mat et nulles validés par le serveur ;
+- casino en GNF : roulette européenne, machine à sous à trois rouleaux et
+  Aviator (crash), tirages et paiements calculés côté serveur ;
+- Aviator en temps réel (Socket.IO) : manche, multiplicateur et paris des
+  joueurs diffusés en direct, encaissement automatique personnalisé, mise
+  automatique à chaque manche et historique des crashs, avec secours HTTP ;
+- paris sportifs football en GNF : matchs saisis par l'administration, marchés
+  1X2, double chance et plus/moins de buts activables par match, paris simples
+  et **combinés de 2 à 8 matchs** (une seule mise, cote produit plafonnée à
+  1000,00), cotes figées et gains réglés côté serveur, mise débitée à la
+  validation et remboursée si le match est annulé ;
+- onglet Compétition limité aux 8 compétitions de paris sportifs (championnats
+  anglais, français, allemand, espagnol et italien, Ligue des champions, Ligue
+  Conférence et Ligue Europa) ; les compétitions d'échecs se jouent dans le jeu
+  Échecs ; aucun espace administrateur dans l'application joueur, la gestion
+  reste dans le client séparé `StudioProjects/gestion` ;
+- interface « Nuit d'Or » : fond nocturne, accents dorés et quatre univers
+  illustrés (roulette, échecs, Aviator, machine à sous) ; l'accueil lit
+  `/api/settings/public` et s'adapte aux décisions de Gestion WinnerLife :
+  écran de maintenance avec message et bouton « Réessayer », bandeau
+  d'annonce, jeux désactivés masqués (y compris les raccourcis et bandeaux
+  associés, avec un état vide si aucun jeu n'est disponible).
+
+## Structure de l'application
+
+```
+lib/
+├── main.dart                  # point d'entrée + thème
+├── app_router.dart            # table de navigation
+├── app_scroll_behavior.dart   # défilement souris/tactile (PC)
+├── routes.dart                # noms de routes et arguments typés
+├── api_service.dart           # client HTTP + session
+├── models/public_app_config.dart  # réglages publics (maintenance, annonce, jeux)
+├── socket_service.dart        # client temps réel
+├── services/
+│   ├── session_service.dart   # persistance locale de la session
+│   └── server_settings.dart   # adresse du backend modifiable à l'exécution
+├── screens/
+│   ├── auth_screen.dart
+│   ├── kyc_screen.dart
+│   ├── main_navigation_screen.dart
+│   ├── home_screen.dart
+│   ├── competition_screen.dart
+│   ├── tournament_detail_screen.dart
+│   ├── game_history_screen.dart
+│   ├── leaderboard_screen.dart
+│   ├── games_screen.dart
+│   ├── game_room_screen.dart
+│   ├── gdevelop_game_screen.dart      # jeu HTML5 (WebView native / iframe web)
+│   ├── gdevelop_game_view*.dart       # vue par plateforme (io / web / stub)
+│   ├── wallet_screen.dart
+│   ├── profile_screen.dart
+│   └── settings_screen.dart
+├── game/                      # moteurs et plateaux (échecs en ligne)
+├── casino/                    # roulette, machine à sous, Aviator
+├── football/                  # paris sportifs : liste, fiche match, modèles
+├── theme/app_theme.dart       # palette « Nuit d'Or » et thème Material 3
+├── widgets/                   # cartes d'univers, dialogues, badges, cadre PC
+└── utils/formatters.dart      # montants, dates et libellés
+```
+
+## PC et iPhone (web et iOS)
+
+### Version web (PC et iPhone via navigateur)
+
+- `build-web-local.bat` : build de test pointant vers le backend local
+  (`http://<IP LAN>:3000`), copié dans `backend\public`. Démarrer
+  `scripts\start-backend-local.bat`, puis ouvrir `http://<IP LAN>:3000` sur le
+  PC ou l'iPhone (même Wi-Fi, port 3000 autorisé).
+- `build-web.bat` : build de production (backend Render par défaut), copié
+  dans `backend\public`. Une fois le backend redéployé, le site est servi à la
+  racine : `https://winnerlife-guin-e-2.onrender.com/`.
+- Sur iPhone, Safari propose **Partager → Sur l'écran d'accueil** pour installer
+  le site comme une application (icône, plein écran).
+- Hébergement séparé (Firebase Hosting, Netlify, Render Static…) : déployer
+  `build\web` et renseigner `CORS_ORIGINS` sur le backend avec les domaines du
+  site (vide = toutes les origines).
+- Sur PC, la mise en page reste centrée (640 px de large) sur les grands
+  écrans, la souris fait défiler les listes, et les jeux HTML5 (GDevelop)
+  s'affichent dans une iframe avec repli « ouvrir dans un onglet ».
+
+### Application iPhone (iOS)
+
+La compilation iOS exige un Mac avec Xcode (impossible depuis Windows) :
+
+1. Sur le Mac : `flutter pub get`, puis ouvrir `ios/Runner.xcworkspace` dans
+   Xcode (ou `flutter run -d ios`).
+2. Dans Xcode, cible **Runner → Signing & Capabilities** : choisir son équipe
+   (compte Apple Developer) et vérifier l'identifiant `gn.winnerlife.app`
+   (identique à l'`applicationId` Android).
+3. Brancher l'iPhone (ou choisir un simulateur) et lancer. Pour TestFlight ou
+   l'App Store : **Product → Archive**, puis distribuer depuis Organizer.
+4. `Info.plist` contient déjà l'autorisation photo (KYC), le nom WinnerLife,
+   `ITSAppUsesNonExemptEncryption = false` et `NSAllowsLocalNetworking` pour un
+   backend de test en HTTP local.
+
+Détails et dépannage : `DEPLOIEMENT.md` (sections 4 et 5).
+
+## Lancer le projet
+
+```bash
+flutter pub get
+flutter run
+```
+
+Le backend se trouve dans `backend/`. Pour un essai **avec une base
+PostgreSQL persistante** (comptes et soldes conservés entre deux démarrages) :
+
+```powershell
+scripts\setup-postgres-local.bat   # une seule fois : installe PostgreSQL
+scripts\start-backend-local.bat    # démarre PostgreSQL puis le backend
+```
+
+Pour lancer uniquement les tests, ou travailler en mémoire :
+
+```bash
+cd backend
+npm install
+npm test         # tests du serveur (ou node --test sous PowerShell)
+npm start        # sans DATABASE_URL : stockage mémoire, perdu au redémarrage
+```
+
+## Déploiement du backend
+
+Le fichier `render.yaml` décrit trois services Render : le backend + site web
+(`backend/`), le service IA (`ai/`) et le service de paiements (`payments/`).
+La procédure complète (dépôt GitHub propre, variables Render et vérifications)
+est dans `DEPLOIEMENT-GITHUB-RENDER.md`. Après déploiement, l'API doit répondre
+en JSON :
+
+```powershell
+curl.exe -sS https://<service>.onrender.com/api/health
+# → {"success":true,"storage":"PostgresStore",...}
+```
+
+Si cette commande renvoie une page HTML `Cannot GET /api/health`, le service
+déployé n'exécute **pas** le backend de ce dépôt (mauvaise racine, ancien
+déploiement ou service différent). L'application affichera alors
+« Le serveur de jeu est introuvable (404) ». Il faut redéployer `backend/`
+avec la commande de démarrage `npm start`.
+
+Pour tester l'application contre le serveur local (téléphone et PC sur le
+même Wi-Fi), démarrer PostgreSQL et le backend :
+
+```powershell
+scripts\setup-postgres-local.bat   # une seule fois
+scripts\start-backend-local.bat    # PostgreSQL + Node sur le port 3000
+# autoriser le port 3000 sur le réseau privé (une seule fois) :
+# double-cliquer sur scripts\allow-backend-firewall.bat et accepter l'élévation
+# (ou exécuter la commande ci-dessous dans PowerShell administrateur)
+New-NetFirewallRule -DisplayName "WinnerLife 3000" -Direction Inbound `
+  -Protocol TCP -LocalPort 3000 -Action Allow -Profile Private
+```
+
+Compiler l'APK local avec l'adresse LAN du PC :
+
+```powershell
+build-apk-local.bat
+```
+
+Le script détecte l'adresse IPv4 active, compile l'API et Socket.IO vers
+`http://<adresse>:3000`, puis copie l'APK sur le Bureau
+(`Winnerlife.1.7.apk`). Si le réseau change, l'adresse se corrige
+aussi dans l'application : bouton **Serveur** sur l'écran de connexion, ou
+**Paramètres → Serveur API** une fois connecté. Le réglage est conservé sur
+le téléphone ; inutile de recompiler. Changer de serveur déconnecte le joueur
+(le jeton appartient à l'ancien serveur).
+
+En local, la connexion par e-mail fonctionne sans fournisseur : avec
+`EMAIL_DEV_MODE=1`, le code à 6 chiffres s'affiche dans l'application pour
+permettre les tests. En production, configurez Brevo ou Resend
+(`EMAIL_PROVIDER=brevo`, `EMAIL_FROM` vérifié, `BREVO_API_KEY`) : le code part
+par e-mail et n'est plus jamais renvoyé au client. La connexion SMS reste dans
+l'application mais est désactivée (`SMS_LOGIN_ENABLED=0`) ; l'API Orange peut
+être conservée pour un retour temporaire. Sans fournisseur e-mail, une
+instance publique répond 503 au lieu d'exposer un code.
+
+**Firebase Authentication (actif).** Le projet Firebase `winnerlife-app` est
+configuré et la connexion e-mail / mot de passe est branchée sur l'écran de
+connexion (`lib/screens/auth_screen.dart`). Le backend vérifie lui-même les
+jetons (`POST /api/auth/firebase`) : signature RS256, projet, expiration et
+adresse vérifiée. Le client Flutter (`lib/services/firebase_auth_client.dart`)
+gère connexion, inscription, vérification d'adresse et mot de passe oublié.
+L'OTP par e-mail reste le mode de secours si `FIREBASE_PROJECT_ID` est vide.
+Le guide détaillé se trouve dans `FIREBASE.md`.
+
+Sans `--dart-define`, l'application utiliserait le service Render par défaut
+(actuellement indisponible).
+
+Pour faire jouer des personnes situées sur des réseaux différents, voir
+`GUIDE-JEU-A-DISTANCE.md` : tunnel Cloudflare pour un test immédiat, Render ou
+VPS pour une adresse publique stable.
+
+## Tests Flutter
+
+```bash
+flutter analyze
+flutter test
+```
+
+## Parties en ligne (échecs)
+
+Le salon liste les parties d'échecs en attente
+(`GET /api/games/open?gameType=chess`). Le créateur choisit la cadence (temps
+par coup : 30 s, 1, 3, 5 ou 10 min) et joue les blancs ; son adversaire
+rejoint par code ou depuis le salon. Chaque coup est envoyé au serveur, qui
+vérifie le tour, la légalité et l'horloge :
+
+- échecs : `{ "move": { "from": 12, "to": 28, "promotion": "Q" } }`
+  (`promotion` facultative).
+
+Le plateau d'échecs ne contient aucune règle : il affiche les cases et les
+coups légaux renvoyés par le serveur. Le roque, la prise en passant, la
+promotion, l'échec et mat et les nulles sont arbitrés côté Node
+(`backend/src/chess.js`).
+
+Confort de jeu :
+
+- chronomètre du joueur au trait sur sa barre, liste des coups en notation
+  algébrique (SAN), pièces capturées et avantage matériel ;
+- proposition de nulle (l'adversaire accepte ou refuse ; jouer un coup vaut
+  refus implicite) et revanche en un clic avec inversion des couleurs ;
+- annulation possible tant qu'aucun adversaire n'a rejoint la partie.
+
+## Casino
+
+Les trois écrans de casino utilisent les routes suivantes, toutes protégées
+par le jeton de session :
+
+| Jeu | Route | Corps |
+| --- | --- | --- |
+| Roulette européenne | `POST /api/casino/roulette/bet` | `{ betType, betValue?, amountGNF }` |
+| Machine à sous | `POST /api/casino/slots/spin` | `{ amountGNF }` |
+| Aviator — état | `GET /api/casino/aviator/state` | — |
+| Aviator — mise | `POST /api/casino/aviator/bet` | `{ amountGNF, autoCashout? }` |
+| Aviator — encaissement | `POST /api/casino/aviator/cashout` | — |
+
+`GET /api/casino/config` expose les bornes de mise et les tables de gains.
+
+Règles communes :
+
+- mise minimale 100 GNF, maximale 500 000 GNF ; gain maximal 100 000 000 GNF ;
+- en-tête `Idempotency-Key` obligatoire : rejouer la même requête renvoie le
+  résultat initial sans débiter une seconde fois ;
+- le tirage, le point de crash et le paiement sont décidés par le serveur
+  (`backend/src/casino.js`, `backend/src/aviator.js`) ;
+  l'application ne fait qu'animer le résultat ;
+- Aviator publie l'empreinte SHA-256 de la graine avant le vol, révèle la
+  graine après le crash et rembourse les mises encore en attente si le serveur
+  redémarre ;
+- un seul mouvement de portefeuille `casino_bet` par pari, débit et crédit
+  compris, dans une transaction atomique (mémoire ou PostgreSQL) ;
+- la roulette est européenne (un seul zéro), la machine à sous a un RTP
+  théorique d'environ 96,7 % et Aviator une marge maison de 3 %.
+
+### Aviator en temps réel
+
+L'écran Aviator s'abonne à la salle Socket.IO `aviator` (`aviator_subscribe`)
+et reçoit `aviator_state` à chaque transition (attente, décollage, crash,
+nouvelle manche), à chaque pari et à chaque encaissement — jamais à chaque
+tick. Le serveur décide de tout :
+
+- le point de crash et l'heure de décollage sont fixés par le serveur, le
+  client ne fait qu'interpoler le multiplicateur entre deux états ;
+- l'encaissement automatique est exécuté côté serveur dès que la cible saisie
+  (entre 1,01× et 10 000×) est atteinte, y compris au tick de crash ; un
+  encaissement manuel arrivé au moment du crash est refusé ;
+- l'état personnalisé ajoute `myBet` et `balanceGNF` au joueur dont le jeton
+  est valide ; les autres ne voient que les données publiques (manche, paris
+  sans identité de compte, historique, graine et empreinte) ;
+- la mise automatique par manche est une commodité de l'interface : elle
+  déclenche un pari normal à l'ouverture de chaque manche, avec la même clé
+  d'idempotence et le même débit serveur ;
+- si Socket.IO est indisponible, l'écran retombe sur le polling
+  `GET /api/casino/aviator/state` (badge « SECOURS »).
+
+## Paris sportifs (football)
+
+L'écran Jeux propose une section **Paris sportifs** avec une carte
+**Football** (`/games/football`), et l'accueil un raccourci **Football**. L'onglet
+**Compétition** ne liste que les compétitions de paris sportifs : Premier
+League, Ligue 1, Bundesliga, LaLiga, Serie A, Ligue des champions, Ligue
+Conférence et Ligue Europa ; toucher une compétition ouvre les matchs de
+football correspondants. Les compétitions d'échecs se trouvent dans le jeu
+**Échecs** (salon de partie), pas dans l'onglet Compétition.
+
+La liste des matchs se filtre par statut (à venir, en direct, ouverts,
+clôturés, réglés, annulés), la fiche d'un match affiche les marchés activés
+par l'administration et un onglet **Mes paris** suit les paris du joueur
+(en attente, gagné, perdu, remboursé). Un match **en direct** (`status =
+live`) affiche son score courant et sa minute dans la liste et dans la fiche,
+avec la mention « Paris fermés » : les marchés ne sont plus misables au coup
+d'envoi, mais les paris déjà engagés restent en attente jusqu'au règlement.
+Le score final (`score`) remplace ensuite le score courant une fois le match
+réglé.
+
+**Paris combinés** : dans la fiche d'un match, après avoir choisi une cote, le
+bouton **Ajouter au combiné** range la sélection dans un panier partagé avec la
+liste des matchs (une seule sélection par match — ajouter une autre cote du
+même match remplace la précédente —, 8 sélections maximum). Un bandeau
+**Combiné : N sélections** apparaît sur la liste et sur la fiche ; il ouvre la
+feuille **Mon combiné** (`lib/football/football_combo_sheet.dart`) qui
+récapitule les sélections (match, marché, libellé, cote, retrait), affiche la
+cote combinée estimée et le gain potentiel, propose le sélecteur de mise
+(100 à 500 000 GNF) et valide le combiné en une seule requête idempotente.
+L'onglet **Mes paris** détaille chaque combiné : libellé, mise, cote combinée,
+statut et, pour chaque jambe, le match, la sélection figée, la cote, le score
+final et le statut (`En attente`, `Gagné`, `Perdu`, `Annulé`).
+
+| Route | Accès | Rôle |
+| --- | --- | --- |
+| `GET /api/football/config` | public | Bornes de mise, marchés, sélections acceptés et limites des combinés (`comboMinLegs`, `comboMaxLegs`, `maxComboOdds`). |
+| `GET /api/football/matches?status=upcoming&limit=50` | public | Matchs (`upcoming` = open/closed, `open`, `closed`, `live`, `settled`, `cancelled`, `all`). Chaque match expose `live`, `source`, `externalId`, `aiManaged`. |
+| `GET /api/football/matches/:id` | public | Fiche d'un match : cotes, statut, score final et score en direct éventuels, issue. |
+| `POST /api/football/bets` | joueur | Engage une mise simple (en-tête `Idempotency-Key` obligatoire). |
+| `POST /api/football/combos` | joueur | Engage un pari combiné : `{ selections: [{ matchId, market, selection }], amountGNF }` + `Idempotency-Key` obligatoire. |
+| `GET /api/football/bets/mine` | joueur | Paris du joueur (simples et combinés, avec `legs` pour les combinés) et solde à jour. |
+
+Marchés disponibles, activables séparément par match :
+
+- **Résultat 1X2** (`matchResult`) : `home`, `draw`, `away` ;
+- **Double chance** (`doubleChance`) : `homeOrDraw`, `homeOrAway`,
+  `drawOrAway` ;
+- **Total de buts** (`totals`) : `over` ou `under`, sur une ligne en demi-buts
+  (0,5 à 9,5 ; 2,5 par défaut).
+
+Règles appliquées par le serveur (`backend/src/football.js`,
+`backend/src/store.js`) :
+
+- un match suit `open` → `closed` → `live` → `settled`, ou passe `cancelled`
+  (y compris depuis `live`) ; un pari n'est accepté que si le match est `open`
+  et avant le coup d'envoi (un match `live` refuse la mise `betting_closed`) ;
+- la mise (100 à 500 000 GNF) est débitée immédiatement
+  (`transactions.kind = 'football_bet'`) ; rejouer la même requête avec la
+  même clé d'idempotence renvoie le pari initial sans second débit ;
+- les cotes (1,01 à 100,00) et la ligne de buts sont figées sur chaque pari à
+  la validation ; la cote est décimale, le gain total vaut
+  `Math.round(mise × cote)` et comprend la mise ;
+- au règlement, les paris gagnants sont crédités (`<pari>:payout`) et les
+  autres marqués perdus ; un règlement rejoué avec le même score est idempotent,
+  un score différent est refusé (409) ;
+- l'annulation d'un match rembourse les mises encore en attente
+  (`<pari>:refund`) ; rejouer l'annulation est idempotent ;
+- **combinés** : 2 à 8 sélections (`comboMinLegs`, `comboMaxLegs`) sur des
+  matchs différents (doublon → `combo_duplicate_match`), marchés `matchResult`,
+  `doubleChance` ou `totals`. La cote combinée est le produit exact des cotes
+  en millièmes arrondi une seule fois au millième (`Math.round`), plafonné à
+  1000,00 (`combo_odds_too_high`). La mise unique est débitée une fois
+  (`transactions.kind = 'football_bet'`, libellé `Combiné N sélections`) et
+  l'idempotence porte sur la clé du joueur. Le combiné est gagné seulement si
+  toutes ses jambes gagnent ; il est perdu dès qu'une jambe perd, même si
+  d'autres restent en attente. Une jambe sur un match annulé devient `void`
+  (cote 1,00) et la cote du combiné est recalculée sur les jambes actives ; si
+  toutes les jambes sont annulées, le combiné passe `refunded` (cote 1,00,
+  `netGNF = 0`) et la mise est remboursée. Un combiné encore en attente n'est
+  remboursé par l'annulation d'un match que si cette annulation vide toutes
+  ses jambes.
+
+**Alimentation manuelle et IA autonome** : l'administration peut toujours
+créer les matchs, saisir les cotes, clôturer, régler le score ou annuler via
+les routes `/api/admin/football/matches...` (en-tête `x-admin-token`, et
+`x-admin-actor` pour le journal d'audit). Ces routes ne sont pas exposées dans
+l'application joueur : la gestion se fait depuis le client d'administration
+`StudioProjects/gestion`. Un **service IA Python séparé** (`ai/`, FastAPI)
+lit les matchs réels sur l'API publique ESPN (sans clé payante), crée les
+matchs à venir avec leurs cotes, importe les matchs déjà en direct, pousse
+score/minute et règle ou annule les matchs. Il n'écrit que via les routes
+admin du backend, qui reste l'autorité sur les cotes, soldes et gains ; il se
+pilote dans Gestion WinnerLife (écran **IA autonome** : état, pause/reprise,
+scan manuel, dernier cycle, réglages et garde-fous, journal des actions et
+événements). Voir `ai/README.md` et `backend/README.md`.
+
+## Vérification d'identité (KYC)
+
+L'application envoie le dossier et la photo de la pièce à `POST /api/kyc`.
+Le serveur :
+
+- vérifie la signature réelle du fichier (JPEG, PNG, WebP ou PDF, 4 Mo max) ;
+- ne conserve jamais le numéro de pièce en clair (empreinte SHA-256 et
+  4 derniers caractères) ;
+- garde la pièce hors des réponses destinées au joueur ;
+- expose une file d'attente à l'administration :
+
+```bash
+curl -H "x-admin-token: $ADMIN_TOKEN" \
+  https://winnerlife-guin-e-2.onrender.com/api/admin/kyc?status=pending
+
+curl -X POST -H "x-admin-token: $ADMIN_TOKEN" \
+  https://winnerlife-guin-e-2.onrender.com/api/admin/kyc/kyc_xxx/verify
+```
+
+En production (`NODE_ENV=production`), les retraits sont refusés avec le code
+`kyc_required` tant qu'aucun dossier n'est vérifié. En développement, le
+blocage est désactivé par défaut ; forcer avec `KYC_REQUIRED=1`, désactiver
+avec `KYC_REQUIRED=0`.
+
+## Application de gestion
+
+`StudioProjects/gestion` est le client Android d'administration. Il ne possède
+aucune base locale : il lit et écrit la même API et la même base PostgreSQL que
+l'application joueur.
+
+Il couvre le tableau de bord, les dépôts et retraits Mobile Money, les tournois,
+la file KYC, les **matchs de football** (création, cotes, clôture, règlement,
+annulation, paris des joueurs) et le **journal d'audit**. Chaque action sensible
+est enregistrée
+côté serveur (`GET /api/admin/audit`) avec l'opérateur déclaré dans l'en-tête
+`x-admin-actor`, l'heure, la cible et le résultat. Le nom d'opérateur reste
+déclaratif tant que les comptes administrateurs nominatifs ne sont pas en
+place ; le jeton `ADMIN_TOKEN` reste la vraie protection.
+
+## Signature et publication Android
+
+1. Créer un keystore d'upload :
+   `keytool -genkey -v -keystore winnerlife-upload.jks -keyalg RSA -keysize 2048 -validity 10000 -alias winnerlife`
+2. Copier `android/key.properties.example` vers `android/key.properties` et
+   renseigner les mots de passe et le chemin du keystore.
+3. Compiler : `flutter build appbundle --release`.
+
+Sans `key.properties`, la compilation release retombe sur la clé de debug pour
+ne pas bloquer les tests ; elle n'est pas publiable en l'état. L'icône et
+l'écran de lancement utilisent `assets/icon/winnerlife_logo.png` et le violet
+de la marque.
+
+## Limites connues
+
+- aucun compte opérateur SMS n'est encore configuré : l'envoi Twilio, Orange
+  SMS API et agrégateur HTTP est implémenté, mais une instance publique doit
+  fournir `SMS_PROVIDER` et ses identifiants avant d'ouvrir les connexions ;
+- l'API marchand Mobile Money n'est pas branchée : le dépôt ouvre le code USSD
+  Orange Money, puis l'identifiant de transaction est vérifié et le solde
+  crédité par un administrateur ;
+- le code secret Mobile Money n'est jamais demandé par l'application. Avant
+  d'encaisser de l'argent réel, ouvrez un **compte marchand dédié** : le numéro
+  configuré par défaut est un numéro personnel ;
+- la pièce KYC est stockée en base64 dans PostgreSQL. Pour un volume important,
+  la déplacer vers un stockage objet chiffré et ne garder qu'une référence ;
+- le jeton de session est conservé avec `shared_preferences`. Pour une mise en
+  production avec de l'argent réel, le déplacer vers un stockage sécurisé
+  (`flutter_secure_storage`) et lui ajouter une expiration côté serveur ;
+- l'administration repose sur un jeton `ADMIN_TOKEN` partagé ; le nom
+  d'opérateur du journal d'audit est déclaratif. Des comptes nominatifs avec
+  rôles et sessions courtes restent à ajouter ;
+- les paris sportifs football sont alimentés par l'IA autonome (source
+  publique ESPN, sans clé payante, avec garde-fous et mode simulation) ou
+  manuellement par l'administration ; ils manipulent de l'argent réel : avant
+  une ouverture au public, prévoir un cadre d'exploitation agréé, des limites
+  de jeu et des outils de jeu responsable. Le service IA tourne localement
+  (`ai/`) et le backend relaie ses routes admin ; pour un déploiement public,
+  l'héberger sur le même réseau privé que le backend et vérifier la
+  disponibilité d'ESPN ;
+- les prix de tournoi ne sont pas encore versés automatiquement.

@@ -1,0 +1,6 @@
+# Copier ce fichier vers android/key.properties et renseigner les valeurs.
+# Ne jamais committer key.properties ni le fichier .jks associé.
+storeFile=/chemin/absolu/vers/winnerlife-upload.jks
+storePassword=mot-de-passe-du-keystore
+keyAlias=winnerlife
+keyPassword=mot-de-passe-de-la-cle

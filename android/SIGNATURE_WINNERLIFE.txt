@@ -1,0 +1,12 @@
+SIGNATURE WINNERLIFE - A CONSERVER PRECIEUSEMENT
+================================================
+Fichier : android/winnerlife-release.keystore
+Alias   : winnerlife
+Mot de passe : jYfDQo1kyVq50hGHp9rtb6K7i8TwPzNU
+
+Sans ce keystore ET ce mot de passe, tu ne pourras PLUS JAMAIS publier
+de mise a jour de l'APK (Android refuse une signature differente).
+Fais une copie de ces deux fichiers sur un support securise.
+
+Genere le : 2026-12-19 02:05
+Validite : 10000 jours (~27 ans)
