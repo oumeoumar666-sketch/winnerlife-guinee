@@ -58,6 +58,8 @@ def make_match(
     uncertain=False,
     detail="",
     sport="football",
+    home_logo=None,
+    away_logo=None,
 ):
     if odds is None and state == STATE_PRE:
         odds = default_odds()
@@ -78,6 +80,8 @@ def make_match(
         starts_at=starts_at,
         state=state,
         sport=sport,
+        home_logo=home_logo,
+        away_logo=away_logo,
         detail=detail,
         minute=minute,
         period=period,
@@ -193,6 +197,8 @@ class FakeBackend:
         competition="Premier League",
         external=True,
         sport="football",
+        home_logo=None,
+        away_logo=None,
     ):
         self._sequence += 1
         odds = default_odds() if odds is None and live is None else odds
@@ -221,6 +227,8 @@ class FakeBackend:
             "sport": sport,
             "homeTeam": home,
             "awayTeam": away,
+            "homeTeamLogo": home_logo,
+            "awayTeamLogo": away_logo,
             "competition": competition,
             "startsAt": starts_at.isoformat().replace("+00:00", "Z"),
             "status": status,
@@ -263,6 +271,8 @@ class FakeBackend:
                     "sport": payload.get("sport") or "football",
                     "homeTeam": payload["homeTeam"],
                     "awayTeam": payload["awayTeam"],
+                    "homeTeamLogo": payload.get("homeTeamLogo"),
+                    "awayTeamLogo": payload.get("awayTeamLogo"),
                     "competition": payload["competition"],
                     "startsAt": payload["startsAt"],
                     "markets": self._payload_markets(payload),
@@ -978,6 +988,48 @@ class MultiSportEngineTests(EngineTestCase):
             },
         )
         self.assertEqual(payload["handicapLine"], -1.5)
+
+    async def test_payload_includes_team_logos_and_refreshes_on_logo_change(self):
+        starts = BASE + timedelta(hours=10)
+        home_logo = "https://a.espncdn.com/i/teamlogos/soccer/500/358.png"
+        away_logo = "https://a.espncdn.com/i/teamlogos/soccer/500/379.png"
+        self.source.matches = [
+            make_match(
+                "e1",
+                starts_at=starts,
+                home_logo=home_logo,
+                away_logo=away_logo,
+            )
+        ]
+        summary = await self.engine.run_cycle("manual")
+        self.assertEqual(summary["created"], 1)
+        match = self.backend.find_by_ext("e1")
+        self.assertEqual(match["homeTeamLogo"], home_logo)
+        self.assertEqual(match["awayTeamLogo"], away_logo)
+        payload = [call for call in self.backend.calls if call[0] == "import"][-1][1]
+        self.assertEqual(payload["homeTeamLogo"], home_logo)
+        self.assertEqual(payload["awayTeamLogo"], away_logo)
+
+        # Même match, logo domicile corrigé côté ESPN : rafraîchi.
+        new_home_logo = "https://a.espncdn.com/i/teamlogos/soccer/500/359.png"
+        self.source.matches = [
+            make_match(
+                "e1",
+                starts_at=starts,
+                home_logo=new_home_logo,
+                away_logo=away_logo,
+            )
+        ]
+        second = await self.engine.run_cycle("manual")
+        self.assertEqual(second["refreshed"], 1)
+        self.assertEqual(self.backend.find_by_ext("e1")["homeTeamLogo"], new_home_logo)
+
+        # Ni l'un ni l'autre ne change : aucun nouvel appel d'import.
+        imports = [call for call in self.backend.calls if call[0] == "import"]
+        self.assertEqual(len(imports), 2)
+        await self.engine.run_cycle("manual")
+        imports = [call for call in self.backend.calls if call[0] == "import"]
+        self.assertEqual(len(imports), 2)
 
     async def test_refreshes_when_handicap_line_or_draw_no_bet_changes(self):
         starts = BASE + timedelta(hours=10)

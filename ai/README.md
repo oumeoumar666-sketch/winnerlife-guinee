@@ -13,10 +13,22 @@ classe) et s'administre depuis **Gestion WinnerLife** (écran « IA autonome »)
 
 - **Source réelle sans clé payante** : API publique ESPN
   (`https://site.api.espn.com/apis/site/v2/sports/<sport>/<ligue>/scoreboard`),
-  avec User-Agent navigateur (obligatoire, 403 sinon). Compétitions suivies :
-  huit ligues de football (`eng.1`, `fra.1`, `ger.1`, `esp.1`, `ita.1`,
-  `uefa.champions`, `uefa.europa`, `uefa.europa.conf`), la NBA (`nba`,
-  basket) et la NFL (`nfl`, football américain).
+  avec User-Agent navigateur (obligatoire, 403 sinon). **25 compétitions**
+  suivies, toutes servies par l'API publique ESPN : 21 de football (`eng.1`,
+  `fra.1`, `ger.1`, `esp.1`, `ita.1`, `uefa.champions`, `uefa.europa`,
+  `uefa.europa.conf`, `eng.2`, `eng.fa`, `ita.2`, `esp.2`, `fra.2`, `ned.1`,
+  `por.1`, `tur.1`, `bel.1`, `sco.1`, `mex.1`, `ksa.1`, `caf.champions`),
+  2 de basketball (`nba`, `mens-college-basketball`) et 2 de football
+  américain (`nfl`, `college-football`). Les libellés (`Premier League`,
+  `NCAA Men’s Basketball`, `Saudi Pro League`…) sont identiques dans l'IA,
+  Gestion WinnerLife et l'app joueur.
+- **Logos officiels** : ESPN fournit le logo de chaque équipe
+  (`competitor.team.logo`, repli `team.logos[0].href`) ; l'IA le relaie dans
+  `homeTeamLogo` / `awayTeamLogo` (URL `http(s)` sans espace, 500 caractères
+  max, ignorée sinon). Le backend valide et stocke ces URL, et l'app joueur
+  affiche les logos sur les cartes de match, la fiche, les paris et les
+  combinés (repli neutre quand un match n'a pas de logo ou si l'image ne
+  charge pas).
 - **Le backend reste l'autorité** : l'IA ne modifie jamais directement les
   soldes, cotes figées, mises ou gains. Elle appelle les routes
   `/api/admin/football/matches/*` du backend Node avec
@@ -85,7 +97,7 @@ Les matchs saisis manuellement (`aiManaged: false`) ne sont jamais touchés.
 | `min_odds` / `max_odds` | `1.10` / `30.0` | Bornes des cotes source acceptées |
 | `odds_margin_percent` | `6.0` | Marge appliquée à la double chance dérivée |
 | `max_overround` | `1.35` | Somme max des probabilités implicites 1X2 de la source |
-| `leagues` | les 10 | Compétitions suivies (8 football + NBA + NFL) |
+| `leagues` | les 25 | Compétitions suivies (21 football + 2 basket + 2 football américain) |
 
 Les plafonds de mise, cotes des paris joueur et gains restent appliqués par le
 backend. Toute modification de réglage, pause, reprise, scan manuel et chaque
@@ -139,16 +151,20 @@ machine. Déployer `ai/` comme **second service Web Render** (le blueprint
     `/var/data` (sinon la base SQLite est perdue à chaque redéploiement) ;
   - `AI_DISABLE_SCHEDULER=0` ;
   - `AI_PREMATCH_WINDOW_HOURS=168` et
-    `AI_LEAGUES=eng.1,fra.1,ger.1,esp.1,ita.1,uefa.champions,uefa.europa,uefa.europa.conf,nba,nfl`
+    `AI_LEAGUES=eng.1,fra.1,ger.1,esp.1,ita.1,uefa.champions,uefa.europa,uefa.europa.conf,nba,nfl,eng.2,eng.fa,ita.2,esp.2,fra.2,ned.1,por.1,tur.1,bel.1,sco.1,mex.1,ksa.1,caf.champions,mens-college-basketball,college-football`
     (valeurs initiales ; la configuration déjà enregistrée dans SQLite reste
     prioritaire).
 
 Après un redéploiement avec un disque persistant existant, ouvrir
 **Gestion WinnerLife → IA autonome** et vérifier que la **Fenêtre à venir**
-est à **168 h** et que les compétitions **NBA** et **NFL** sont bien cochées
-(les anciennes configurations SQLite ne contiennent que les 8 ligues de
-football). ESPN ne garantit pas des cotes chaque jour pour NBA/NFL : les
-matchs sans cotes complètes sont ignorés jusqu'au cycle suivant.
+est à **168 h**, que les **25 compétitions** sont cochées (les anciennes
+configurations SQLite ne contiennent que les 8 ligues de football, ou 10 avec
+NBA/NFL) et que `dryRun` est désactivé. ESPN ne garantit pas des cotes chaque
+jour pour NCAA, NFL ou Saudi Pro League : les matchs sans cotes complètes sont
+ignorés jusqu'au cycle suivant. Avec 25 ligues, le premier cycle peut être long
+(25 × 9 jours de scoreboards, 6 requêtes ESPN en parallèle) : surveiller
+`max_matches_per_cycle` (8 par défaut) et `max_managed_matches` (60 par
+défaut, 200 max).
 
 Côté backend Render, définir `AI_SERVICE_URL=https://winnerlife-ai.onrender.com`
 (ou l'URL réelle du service IA) et le même `AI_SERVICE_TOKEN`, puis

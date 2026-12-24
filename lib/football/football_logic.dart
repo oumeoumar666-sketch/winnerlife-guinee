@@ -87,6 +87,21 @@ DateTime? _dateOf(dynamic value) {
 String _stringOf(dynamic value, [String fallback = '']) =>
     value is String ? value : fallback;
 
+/// URL de logo d'équipe (http/https uniquement), ou null si absente/invalide.
+String? _logoOf(dynamic value) {
+  if (value is! String) return null;
+  final text = value.trim();
+  if (text.isEmpty || text.length > 500) return null;
+  final lower = text.toLowerCase();
+  if (!lower.startsWith('https://') && !lower.startsWith('http://')) {
+    return null;
+  }
+  if (RegExp(r'[\s\u0000-\u001f\u007f]').hasMatch(text)) return null;
+  final uri = Uri.tryParse(text);
+  if (uri == null || !uri.hasAuthority || uri.host.isEmpty) return null;
+  return text;
+}
+
 bool isValidFootballStake(int amount) =>
     amount >= footballMinStakeGNF && amount <= footballMaxStakeGNF;
 
@@ -337,6 +352,8 @@ class FootballMatch {
     required this.id,
     required this.homeTeam,
     required this.awayTeam,
+    this.homeTeamLogo,
+    this.awayTeamLogo,
     this.competition,
     this.startsAt,
     required this.status,
@@ -356,6 +373,10 @@ class FootballMatch {
   final String id;
   final String homeTeam;
   final String awayTeam;
+
+  /// Logos officiels des clubs (URL ESPN), null pour un match sans logo.
+  final String? homeTeamLogo;
+  final String? awayTeamLogo;
   final String? competition;
   final DateTime? startsAt;
 
@@ -419,6 +440,8 @@ class FootballMatch {
       id: id,
       homeTeam: home,
       awayTeam: away,
+      homeTeamLogo: _logoOf(map['homeTeamLogo']),
+      awayTeamLogo: _logoOf(map['awayTeamLogo']),
       competition: _stringOf(map['competition']).isEmpty
           ? null
           : _stringOf(map['competition']),
@@ -447,6 +470,8 @@ class FootballBetMatch {
     required this.id,
     required this.homeTeam,
     required this.awayTeam,
+    this.homeTeamLogo,
+    this.awayTeamLogo,
     this.competition,
     this.startsAt,
     required this.status,
@@ -458,6 +483,8 @@ class FootballBetMatch {
   final String id;
   final String homeTeam;
   final String awayTeam;
+  final String? homeTeamLogo;
+  final String? awayTeamLogo;
   final String? competition;
   final DateTime? startsAt;
   final String status;
@@ -474,6 +501,8 @@ class FootballBetMatch {
       id: id,
       homeTeam: _stringOf(map['homeTeam']),
       awayTeam: _stringOf(map['awayTeam']),
+      homeTeamLogo: _logoOf(map['homeTeamLogo']),
+      awayTeamLogo: _logoOf(map['awayTeamLogo']),
       competition: _stringOf(map['competition']).isEmpty
           ? null
           : _stringOf(map['competition']),
@@ -826,6 +855,8 @@ class FootballComboSelection {
     required this.matchId,
     required this.homeTeam,
     required this.awayTeam,
+    this.homeTeamLogo,
+    this.awayTeamLogo,
     this.competition,
     this.startsAt,
     this.sport = 'football',
@@ -839,6 +870,8 @@ class FootballComboSelection {
   final String matchId;
   final String homeTeam;
   final String awayTeam;
+  final String? homeTeamLogo;
+  final String? awayTeamLogo;
   final String? competition;
   final DateTime? startsAt;
   final String sport;
@@ -865,6 +898,8 @@ class FootballComboSelection {
       matchId: match.id,
       homeTeam: match.homeTeam,
       awayTeam: match.awayTeam,
+      homeTeamLogo: match.homeTeamLogo,
+      awayTeamLogo: match.awayTeamLogo,
       competition: match.competition,
       startsAt: match.startsAt,
       sport: match.sport,

@@ -358,6 +358,70 @@ describe('multi-sports — règles pures', () => {
     ]);
     assert.equal(config.maxPoints, 300);
   });
+
+  test('logos d’équipe : URL http(s) validée, conservée ou effacée à la mise à jour', () => {
+    const homeLogo = 'https://a.espncdn.com/i/teamlogos/soccer/500/358.png';
+    const awayLogo = 'https://a.espncdn.com/i/teamlogos/soccer/500/379.png';
+    assert.equal(football.normalizeTeamLogo(null), null);
+    assert.equal(football.normalizeTeamLogo('   '), null);
+    assert.equal(football.normalizeTeamLogo(`  ${homeLogo}  `), homeLogo);
+    for (const bad of [
+      'javascript:alert(1)',
+      'data:image/png;base64,AAAA',
+      'ftp://example.test/logo.png',
+      'https://example.test/logo a.png',
+      `https://example.test/${'a'.repeat(500)}`,
+    ]) {
+      expectCode(() => football.normalizeTeamLogo(bad), 'invalid_team_logo');
+    }
+    expectCode(() => football.normalizeTeamLogo(42), 'invalid_team_logo');
+
+    const startsAt = new Date(Date.now() + 3_600_000).toISOString();
+    const created = football.resolveMatchFields(
+      footballWithNewMarkets({
+        startsAt,
+        homeTeamLogo: homeLogo,
+        awayTeamLogo: awayLogo,
+      }),
+    );
+    assert.equal(created.homeTeamLogo, homeLogo);
+    assert.equal(created.awayTeamLogo, awayLogo);
+
+    // Mise à jour sans champ logo : les logos existants sont conservés.
+    const kept = football.resolveMatchFields(
+      { homeTeam: 'Horoya AC' },
+      { previous: created, now: Date.now() },
+    );
+    assert.equal(kept.homeTeamLogo, homeLogo);
+    assert.equal(kept.awayTeamLogo, awayLogo);
+
+    // Logo explicite remplacé ou effacé (null).
+    const replaced = football.resolveMatchFields(
+      { homeTeamLogo: 'https://a.espncdn.com/i/teamlogos/soccer/500/359.png' },
+      { previous: kept, now: Date.now() },
+    );
+    assert.equal(
+      replaced.homeTeamLogo,
+      'https://a.espncdn.com/i/teamlogos/soccer/500/359.png',
+    );
+    const cleared = football.resolveMatchFields(
+      { homeTeamLogo: null, awayTeamLogo: '' },
+      { previous: replaced, now: Date.now() },
+    );
+    assert.equal(cleared.homeTeamLogo, null);
+    assert.equal(cleared.awayTeamLogo, null);
+
+    const serialized = football.serializeFootballMatch({
+      ...created,
+      id: 'match-logo',
+      status: 'open',
+      bettingOpen: true,
+      score: null,
+      live: null,
+    });
+    assert.equal(serialized.homeTeamLogo, homeLogo);
+    assert.equal(serialized.awayTeamLogo, awayLogo);
+  });
 });
 
 describe('multi-sports — stockage mémoire', () => {
@@ -849,6 +913,118 @@ function suite(name, options) {
         homeGoals: 105,
         awayGoals: 100,
       });
+    });
+
+    test('logos d’équipe : import IA, liste publique et fiche de pari', async () => {
+      const homeLogo = 'https://a.espncdn.com/i/teamlogos/soccer/500/358.png';
+      const awayLogo = 'https://a.espncdn.com/i/teamlogos/soccer/500/379.png';
+      const startsAt = new Date(Date.now() + 7_200_000).toISOString();
+      const payload = {
+        source: 'espn',
+        externalId: 'logo-evt-1',
+        sport: 'football',
+        homeTeam: 'Bolton Wanderers',
+        awayTeam: 'Burnley',
+        homeTeamLogo: homeLogo,
+        awayTeamLogo: awayLogo,
+        competition: 'Championship',
+        startsAt,
+        markets: {
+          matchResult: true,
+          doubleChance: false,
+          totals: false,
+          handicap: false,
+          drawNoBet: false,
+        },
+        odds: { home: 2.2, draw: 3.2, away: 3.4 },
+      };
+      const imported = await call(
+        base,
+        'POST',
+        '/api/admin/football/matches/import',
+        { admin: ADMIN, body: payload },
+      );
+      assert.equal(imported.status, 201, JSON.stringify(imported.body));
+      const match = imported.body.match;
+      assert.equal(match.homeTeamLogo, homeLogo);
+      assert.equal(match.awayTeamLogo, awayLogo);
+      assert.equal(match.competition, 'Championship');
+      assert.equal(match.aiManaged, true);
+
+      const list = await call(base, 'GET', '/api/football/matches');
+      assert.equal(list.status, 200);
+      const listed = list.body.matches.find((item) => item.id === match.id);
+      assert.ok(listed);
+      assert.equal(listed.homeTeamLogo, homeLogo);
+      assert.equal(listed.awayTeamLogo, awayLogo);
+
+      const user = await fundedUser(base, '624400009');
+      const bet = await placeBet(
+        base,
+        user,
+        {
+          matchId: match.id,
+          market: 'matchResult',
+          selection: 'home',
+          amountGNF: 1000,
+        },
+        'logo-bet',
+      );
+      assert.equal(bet.status, 200, JSON.stringify(bet.body));
+      assert.equal(bet.body.match.homeTeamLogo, homeLogo);
+      assert.equal(bet.body.match.awayTeamLogo, awayLogo);
+      const mine = await call(base, 'GET', '/api/football/bets/mine', {
+        token: user.token,
+      });
+      assert.equal(mine.status, 200, JSON.stringify(mine.body));
+      const listedBet = mine.body.bets.find((item) => item.id === bet.body.bet.id);
+      assert.ok(listedBet);
+      assert.equal(listedBet.match.homeTeamLogo, homeLogo);
+      assert.equal(listedBet.match.awayTeamLogo, awayLogo);
+
+      // Réimport avec logos effacés (null) : les champs sont vidés.
+      const cleared = await call(
+        base,
+        'POST',
+        '/api/admin/football/matches/import',
+        {
+          admin: ADMIN,
+          body: {
+            ...payload,
+            homeTeamLogo: null,
+            awayTeamLogo: null,
+            markets: {
+              matchResult: true,
+              doubleChance: true,
+              totals: false,
+              handicap: false,
+              drawNoBet: false,
+            },
+            odds: {
+              home: 2.2,
+              draw: 3.2,
+              away: 3.4,
+              homeOrDraw: 1.3,
+              homeOrAway: 1.35,
+              drawOrAway: 1.65,
+            },
+          },
+        },
+      );
+      assert.equal(cleared.status, 200, JSON.stringify(cleared.body));
+      assert.equal(cleared.body.match.homeTeamLogo, null);
+      assert.equal(cleared.body.match.awayTeamLogo, null);
+
+      const bad = await call(base, 'POST', '/api/admin/football/matches/import', {
+        admin: ADMIN,
+        body: {
+          ...payload,
+          externalId: 'logo-evt-bad',
+          homeTeamLogo: 'javascript:alert(1)',
+        },
+      });
+      assert.equal(bad.status, 400);
+      assert.equal(bad.body.code, 'invalid_team_logo');
     });
   });
 }

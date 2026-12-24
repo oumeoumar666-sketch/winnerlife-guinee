@@ -17,9 +17,27 @@ class ConfigTests(unittest.TestCase):
         self.assertTrue(config.auto_cancel)
         self.assertTrue(config.require_odds)
         self.assertEqual(set(config.leagues), set(ALLOWED_LEAGUES))
-        self.assertEqual(len(ALLOWED_LEAGUES), 10)
+        self.assertEqual(len(ALLOWED_LEAGUES), 25)
         self.assertIn("nba", ALLOWED_LEAGUES)
         self.assertIn("nfl", ALLOWED_LEAGUES)
+        for slug in (
+            "eng.2",
+            "eng.fa",
+            "ita.2",
+            "esp.2",
+            "fra.2",
+            "ned.1",
+            "por.1",
+            "tur.1",
+            "bel.1",
+            "sco.1",
+            "mex.1",
+            "ksa.1",
+            "caf.champions",
+            "mens-college-basketball",
+            "college-football",
+        ):
+            self.assertIn(slug, ALLOWED_LEAGUES)
         self.assertGreater(config.min_odds, 1.0)
         self.assertLess(config.min_odds, config.max_odds)
 
@@ -52,7 +70,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(restored.odds_margin_percent, 4.5)
         self.assertEqual(restored.leagues, ["ita.1"])
         public = restored.to_public()
-        self.assertEqual(len(public["availableLeagues"]), 10)
+        self.assertEqual(len(public["availableLeagues"]), 25)
         self.assertEqual(public["leagueLabels"], {"ita.1": "Serie A"})
 
 

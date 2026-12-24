@@ -6,10 +6,11 @@ from datetime import datetime, timezone
 from typing import Any
 
 
-# Compétitions suivies par l'application : huit compétitions de football et
-# deux ligues nord-américaines (NBA, NFL), toutes servies par l'API publique
-# ESPN. Les identifiants sont ceux des tableaux de bord publics ESPN ; les
-# libellés sont ceux affichés dans WinnerLife.
+# Compétitions suivies par l'application : 21 compétitions de football,
+# 2 de basket (NBA, NCAA masculin) et 2 de football américain (NFL, NCAA),
+# toutes servies par l'API publique ESPN. Les identifiants sont ceux des
+# tableaux de bord publics ESPN ; les libellés sont ceux affichés dans
+# WinnerLife (identiques aux listes de l'admin et de l'app joueur).
 ALLOWED_LEAGUES: dict[str, str] = {
     "eng.1": "Premier League",
     "fra.1": "Ligue 1",
@@ -21,6 +22,21 @@ ALLOWED_LEAGUES: dict[str, str] = {
     "uefa.europa.conf": "Ligue Conférence",
     "nba": "NBA",
     "nfl": "NFL",
+    "eng.2": "Championship",
+    "eng.fa": "FA Cup",
+    "ita.2": "Serie B",
+    "esp.2": "LaLiga 2",
+    "fra.2": "Ligue 2",
+    "ned.1": "Eredivisie",
+    "por.1": "Primeira Liga",
+    "tur.1": "Süper Lig",
+    "bel.1": "Belgian Pro League",
+    "sco.1": "Scottish Premiership",
+    "mex.1": "Liga MX",
+    "ksa.1": "Saudi Pro League",
+    "caf.champions": "CAF Champions League",
+    "mens-college-basketball": "NCAA Men’s Basketball",
+    "college-football": "NCAA Football",
 }
 
 

@@ -163,6 +163,36 @@ function normalizeTeamName(raw, side) {
   });
 }
 
+/** Logo d'équipe (URL http/https fournie par ESPN ou par l'admin), ou null. */
+function normalizeTeamLogo(raw) {
+  if (raw == null) return null;
+  if (typeof raw !== 'string') {
+    throw new ApiError('invalid_team_logo', 'Logo d’équipe invalide');
+  }
+  const text = raw.trim();
+  if (!text) return null;
+  let parsed;
+  try {
+    parsed = new URL(text);
+  } catch {
+    throw new ApiError(
+      'invalid_team_logo',
+      'Logo d’équipe invalide (URL http ou https attendue)',
+    );
+  }
+  if (
+    text.length > 500 ||
+    (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
+    /[\s\u0000-\u001f\u007f]/.test(text)
+  ) {
+    throw new ApiError(
+      'invalid_team_logo',
+      'Logo d’équipe invalide (URL http ou https, 500 caractères maximum)',
+    );
+  }
+  return text;
+}
+
 function normalizeCompetition(raw) {
   if (raw == null) return null;
   const text = String(raw).replace(/\s+/g, ' ').trim();
@@ -921,6 +951,8 @@ function serializeFootballMatch(match) {
     sport: normalizeSport(match.sport),
     homeTeam: match.homeTeam,
     awayTeam: match.awayTeam,
+    homeTeamLogo: match.homeTeamLogo ?? null,
+    awayTeamLogo: match.awayTeamLogo ?? null,
     competition: match.competition ?? null,
     startsAt: toIso(match.startsAt),
     status: match.status,
@@ -997,6 +1029,8 @@ function matchSummary(match) {
     sport: normalizeSport(match.sport),
     homeTeam: match.homeTeam,
     awayTeam: match.awayTeam,
+    homeTeamLogo: match.homeTeamLogo ?? null,
+    awayTeamLogo: match.awayTeamLogo ?? null,
     competition: match.competition ?? null,
     startsAt: toIso(match.startsAt),
     status: match.status,
@@ -1150,6 +1184,14 @@ function resolveMatchFields(
     !isCreate && input.competition === undefined
       ? previous.competition ?? null
       : normalizeCompetition(input.competition);
+  const homeTeamLogo =
+    !isCreate && input.homeTeamLogo === undefined
+      ? previous.homeTeamLogo ?? null
+      : normalizeTeamLogo(input.homeTeamLogo);
+  const awayTeamLogo =
+    !isCreate && input.awayTeamLogo === undefined
+      ? previous.awayTeamLogo ?? null
+      : normalizeTeamLogo(input.awayTeamLogo);
   let startsAt;
   if (!isCreate && input.startsAt === undefined) {
     const raw = previous.startsAt;
@@ -1164,7 +1206,16 @@ function resolveMatchFields(
     allowEmpty: allowEmptyMarkets,
     sport,
   });
-  return { sport, homeTeam, awayTeam, competition, startsAt, markets };
+  return {
+    sport,
+    homeTeam,
+    awayTeam,
+    homeTeamLogo,
+    awayTeamLogo,
+    competition,
+    startsAt,
+    markets,
+  };
 }
 
 function publicConfig() {
@@ -1217,6 +1268,7 @@ module.exports = {
   sportUnit,
   selectionsFor,
   normalizeTeamName,
+  normalizeTeamLogo,
   normalizeCompetition,
   normalizeSource,
   normalizeExternalId,

@@ -6,6 +6,7 @@ import '../casino/casino_common.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
 import 'football_logic.dart';
+import 'football_style.dart';
 
 /// Panier de sélections du coupon. Une seule sélection est gardée par match :
 /// ajouter une autre cote du même match remplace la précédente. Le panier vit
@@ -881,15 +882,35 @@ class _ComboLegCard extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  leg.matchTitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: AppColors.muted,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                  ),
+                Row(
+                  children: [
+                    FootballTeamLogo(
+                      key: Key('football-combo-home-logo-${leg.matchId}'),
+                      url: leg.homeTeamLogo,
+                      sport: leg.sport,
+                      size: 18,
+                    ),
+                    const SizedBox(width: 5),
+                    Expanded(
+                      child: Text(
+                        leg.matchTitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: AppColors.muted,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 5),
+                    FootballTeamLogo(
+                      key: Key('football-combo-away-logo-${leg.matchId}'),
+                      url: leg.awayTeamLogo,
+                      sport: leg.sport,
+                      size: 18,
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 3),
                 Text(
@@ -1005,15 +1026,35 @@ class _SingleCouponCardState extends State<_SingleCouponCard> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      leg.matchTitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: AppColors.muted,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                      ),
+                    Row(
+                      children: [
+                        FootballTeamLogo(
+                          key: Key('football-single-home-logo-${leg.matchId}'),
+                          url: leg.homeTeamLogo,
+                          sport: leg.sport,
+                          size: 18,
+                        ),
+                        const SizedBox(width: 5),
+                        Expanded(
+                          child: Text(
+                            leg.matchTitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: AppColors.muted,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 5),
+                        FootballTeamLogo(
+                          key: Key('football-single-away-logo-${leg.matchId}'),
+                          url: leg.awayTeamLogo,
+                          sport: leg.sport,
+                          size: 18,
+                        ),
+                      ],
                     ),
                     const SizedBox(height: 3),
                     Text(

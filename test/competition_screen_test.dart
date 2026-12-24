@@ -32,8 +32,10 @@ Map<String, dynamic> _match({
   required String competition,
   required String homeTeam,
   required String awayTeam,
+  String sport = 'football',
 }) => {
   'id': id,
+  'sport': sport,
   'homeTeam': homeTeam,
   'awayTeam': awayTeam,
   'competition': competition,
@@ -72,9 +74,9 @@ void main() {
   });
 
   testWidgets(
-    'l’onglet Compétition liste les 8 compétitions de paris sportifs',
+    'l’onglet Compétition liste les 25 compétitions de paris sportifs',
     (tester) async {
-      tester.view.physicalSize = const Size(420, 1500);
+      tester.view.physicalSize = const Size(420, 4800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
@@ -83,18 +85,40 @@ void main() {
       await tester.pumpAndSettle();
 
       for (final name in [
+        // Football (21).
         'Premier League',
         'Ligue 1',
         'Bundesliga',
         'LaLiga',
         'Serie A',
         'Ligue des champions',
-        'Ligue Conférence',
         'Ligue Europa',
+        'Ligue Conférence',
+        'Championship',
+        'FA Cup',
+        'Serie B',
+        'LaLiga 2',
+        'Ligue 2',
+        'Eredivisie',
+        'Primeira Liga',
+        'Süper Lig',
+        'Belgian Pro League',
+        'Scottish Premiership',
+        'Liga MX',
+        'Saudi Pro League',
+        'CAF Champions League',
+        // Basketball (2).
+        'NBA',
+        'NCAA Men’s Basketball',
+        // Football américain (2).
+        'NFL',
+        'NCAA Football',
       ]) {
         expect(find.text(name), findsOneWidget, reason: name);
       }
-      expect(find.text('8 compétitions de football suivies'), findsOneWidget);
+      expect(find.text('25 compétitions suivies'), findsOneWidget);
+      expect(find.text('21 compétitions'), findsOneWidget);
+      expect(find.text('2 compétitions'), findsNWidgets(2));
       expect(find.text('Compétitions d’échecs'), findsOneWidget);
       expect(find.text('Ouvrir le jeu Échecs'), findsOneWidget);
       expect(find.text('Tournoi d’échecs'), findsNothing);
@@ -104,7 +128,7 @@ void main() {
   testWidgets('toucher une compétition ouvre les matchs filtrés', (
     tester,
   ) async {
-    tester.view.physicalSize = const Size(420, 1300);
+    tester.view.physicalSize = const Size(420, 4800);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -161,4 +185,87 @@ void main() {
       await tester.pump();
     }, () => client);
   });
+
+  testWidgets(
+    'toucher NBA ouvre le basket filtré, Tout afficher retire le sport',
+    (tester) async {
+      tester.view.physicalSize = const Size(420, 4800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final client = MockClient((request) async {
+        final path = request.url.path;
+        if (path == '/api/wallet/user_1') {
+          return _json({'success': true, 'balanceGNF': 50000});
+        }
+        if (path == '/api/football/matches') {
+          return _json({
+            'success': true,
+            'matches': [
+              _match(
+                id: 'match_eng',
+                competition: 'Premier League',
+                homeTeam: 'Arsenal',
+                awayTeam: 'Chelsea',
+              ),
+              _match(
+                id: 'match_nba',
+                competition: 'NBA',
+                homeTeam: 'Lakers',
+                awayTeam: 'Celtics',
+                sport: 'basketball',
+              ),
+              _match(
+                id: 'match_ncaab',
+                competition: 'NCAA Men’s Basketball',
+                homeTeam: 'Duke',
+                awayTeam: 'Kansas',
+                sport: 'basketball',
+              ),
+              _match(
+                id: 'match_ncaaf',
+                competition: 'NCAA Football',
+                homeTeam: 'Alabama',
+                awayTeam: 'Georgia',
+                sport: 'american_football',
+              ),
+            ],
+          });
+        }
+        if (path == '/api/football/bets/mine') {
+          return _json({
+            'success': true,
+            'balanceGNF': 50000,
+            'bets': const [],
+          });
+        }
+        return _json({'success': false, 'error': 'Route inconnue'}, status: 404);
+      });
+
+      await http.runWithClient(() async {
+        await tester.pumpWidget(const MaterialApp(home: CompetitionScreen()));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('NBA'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Tout afficher'), findsOneWidget);
+        expect(find.text('Lakers'), findsOneWidget);
+        expect(find.text('Celtics'), findsOneWidget);
+        expect(find.text('Duke'), findsNothing);
+        expect(find.text('Arsenal'), findsNothing);
+        expect(find.text('Alabama'), findsNothing);
+
+        await tester.tap(find.text('Tout afficher'));
+        await tester.pumpAndSettle();
+        expect(find.text('Arsenal'), findsOneWidget);
+        expect(find.text('Duke'), findsOneWidget);
+        expect(find.text('Alabama'), findsOneWidget);
+
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump();
+      }, () => client);
+    },
+  );
 }

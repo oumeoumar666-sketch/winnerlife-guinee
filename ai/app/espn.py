@@ -29,11 +29,21 @@ SPORT_BASKETBALL = "basketball"
 SPORT_AMERICAN_FOOTBALL = "american_football"
 
 # Ligues multi-sports : (sport WinnerLife, segment ESPN, identifiant ESPN).
-# Les ligues de football (eng.1, uefa.champions…) utilisent le segment
+# Les ligues de football (eng.1, eng.2, uefa.champions…) utilisent le segment
 # « soccer » et gardent leur identifiant comme slug.
 LEAGUE_SPORTS: dict[str, tuple[str, str, str]] = {
     "nba": (SPORT_BASKETBALL, "basketball", "nba"),
     "nfl": (SPORT_AMERICAN_FOOTBALL, "football", "nfl"),
+    "mens-college-basketball": (
+        SPORT_BASKETBALL,
+        "basketball",
+        "mens-college-basketball",
+    ),
+    "college-football": (
+        SPORT_AMERICAN_FOOTBALL,
+        "football",
+        "college-football",
+    ),
 }
 
 
@@ -134,6 +144,8 @@ class SourceMatch:
     starts_at: datetime
     state: str
     sport: str = SPORT_FOOTBALL
+    home_logo: str | None = None
+    away_logo: str | None = None
     detail: str = ""
     minute: int | None = None
     period: str | None = None
@@ -498,6 +510,26 @@ def _parse_minute(status: dict[str, Any]) -> int | None:
     return value
 
 
+def _team_logo(team: dict[str, Any]) -> str | None:
+    """URL du logo officiel d'une équipe fourni par ESPN (`team.logo`)."""
+    if not isinstance(team, dict):
+        return None
+    raw = team.get("logo")
+    if not raw and isinstance(team.get("logos"), list):
+        for item in team["logos"]:
+            if isinstance(item, dict) and item.get("href"):
+                raw = item["href"]
+                break
+    text = str(raw or "").strip()
+    if not text or len(text) > 500:
+        return None
+    if not text.lower().startswith(("https://", "http://")):
+        return None
+    if any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in text):
+        return None
+    return text
+
+
 def _competitor_goals(competitor: dict[str, Any]) -> int | None:
     score = competitor.get("score")
     if score is None or score == "":
@@ -674,6 +706,8 @@ def parse_scoreboard(
                 starts_at=starts_at,
                 state=state,
                 sport=sport,
+                home_logo=_team_logo(home.get("team") or {}),
+                away_logo=_team_logo(away.get("team") or {}),
                 detail=detail,
                 minute=_parse_minute(status) if state == STATE_LIVE else None,
                 period=detail or None,

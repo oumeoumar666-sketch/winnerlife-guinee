@@ -20,11 +20,16 @@ class FootballScreen extends StatefulWidget {
   const FootballScreen({
     super.key,
     this.initialCompetition,
+    this.initialSport,
     this.initialTab = 0,
   });
 
   /// Compétition à filtrer à l'ouverture (depuis l'onglet Compétitions).
   final String? initialCompetition;
+
+  /// Sport à filtrer à l'ouverture (`football`, `basketball`,
+  /// `american_football`), ou `null`/`all` pour tous les sports.
+  final String? initialSport;
 
   /// 0 = matchs, 1 = mes paris.
   final int initialTab;
@@ -71,6 +76,10 @@ class _FootballScreenState extends State<FootballScreen>
     _competitionFilter = competition == null || competition.isEmpty
         ? null
         : competition;
+    final sport = widget.initialSport?.trim().toLowerCase();
+    _sportFilter = sport != null && footballSports.contains(sport)
+        ? sport
+        : 'all';
     WidgetsBinding.instance.addObserver(this);
     _loadBalance();
     _loadMatches();
@@ -422,8 +431,17 @@ class _FootballScreenState extends State<FootballScreen>
   }
 
   void _clearCompetitionFilter() {
-    if (_competitionFilter == null) return;
-    setState(() => _competitionFilter = null);
+    if (_competitionFilter == null && _sportFilter == 'all') return;
+    setState(() {
+      _competitionFilter = null;
+      _sportFilter = 'all';
+    });
+  }
+
+  String get _screenTitle {
+    if (_sportFilter != 'all') return footballSportLabel(_sportFilter);
+    if (_competitionFilter != null) return _competitionFilter!;
+    return _availableSports.length > 1 ? 'Sports' : 'Football';
   }
 
   @override
@@ -434,7 +452,7 @@ class _FootballScreenState extends State<FootballScreen>
         return Scaffold(
           backgroundColor: AppColors.midnight,
           appBar: AppBar(
-            title: Text(_availableSports.length > 1 ? 'Sports' : 'Football'),
+            title: Text(_screenTitle),
             actions: [
               IconButton(
                 onPressed: _refreshAll,
@@ -1167,12 +1185,17 @@ class _FootballMatchCard extends StatelessWidget {
                             color: AppColors.gold,
                           ),
                           const SizedBox(width: 4),
-                          Text(
-                            match.sportLabel,
-                            style: const TextStyle(
-                              color: AppColors.gold,
-                              fontSize: 10,
-                              fontWeight: FontWeight.w900,
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 96),
+                            child: Text(
+                              match.sportLabel,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: AppColors.gold,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w900,
+                              ),
                             ),
                           ),
                           const SizedBox(width: 6),
@@ -1204,17 +1227,31 @@ class _FootballMatchCard extends StatelessWidget {
               Row(
                 children: [
                   Expanded(
-                    child: Text(
-                      match.homeTeam,
-                      textAlign: TextAlign.end,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: AppColors.cream,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w800,
-                        height: 1.2,
-                      ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            match.homeTeam,
+                            textAlign: TextAlign.end,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: AppColors.cream,
+                              fontSize: 14,
+                              fontWeight: FontWeight.w800,
+                              height: 1.2,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        FootballTeamLogo(
+                          key: Key('football-card-home-logo-${match.id}'),
+                          url: match.homeTeamLogo,
+                          sport: match.sport,
+                          size: 28,
+                        ),
+                      ],
                     ),
                   ),
                   Padding(
@@ -1222,16 +1259,29 @@ class _FootballMatchCard extends StatelessWidget {
                     child: _ScoreBadge(score: score),
                   ),
                   Expanded(
-                    child: Text(
-                      match.awayTeam,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: AppColors.cream,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w800,
-                        height: 1.2,
-                      ),
+                    child: Row(
+                      children: [
+                        FootballTeamLogo(
+                          key: Key('football-card-away-logo-${match.id}'),
+                          url: match.awayTeamLogo,
+                          sport: match.sport,
+                          size: 28,
+                        ),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            match.awayTeam,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: AppColors.cream,
+                              fontSize: 14,
+                              fontWeight: FontWeight.w800,
+                              height: 1.2,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ],
@@ -1441,13 +1491,35 @@ class _FootballBetCard extends StatelessWidget {
           ),
           if (!combo && match != null) ...[
             const SizedBox(height: 6),
-            Text(
-              '${match.homeTeam} – ${match.awayTeam}',
-              style: const TextStyle(
-                color: AppColors.cream,
-                fontSize: 12.5,
-                fontWeight: FontWeight.w600,
-              ),
+            Row(
+              children: [
+                FootballTeamLogo(
+                  key: Key('football-bet-home-logo-${bet.id}'),
+                  url: match.homeTeamLogo,
+                  sport: match.sport,
+                  size: 20,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    '${match.homeTeam} – ${match.awayTeam}',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: AppColors.cream,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                FootballTeamLogo(
+                  key: Key('football-bet-away-logo-${bet.id}'),
+                  url: match.awayTeamLogo,
+                  sport: match.sport,
+                  size: 20,
+                ),
+              ],
             ),
           ],
           if (combo ? created.isNotEmpty : meta.isNotEmpty) ...[
@@ -1583,16 +1655,40 @@ class _ComboLegRow extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  matchTitle,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: AppColors.cream,
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w800,
-                    height: 1.25,
-                  ),
+                Row(
+                  children: [
+                    if (match != null) ...[
+                      FootballTeamLogo(
+                        key: Key('football-leg-home-logo-${leg.matchId}'),
+                        url: match.homeTeamLogo,
+                        sport: match.sport,
+                        size: 18,
+                      ),
+                      const SizedBox(width: 5),
+                    ],
+                    Expanded(
+                      child: Text(
+                        matchTitle,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: AppColors.cream,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w800,
+                          height: 1.25,
+                        ),
+                      ),
+                    ),
+                    if (match != null) ...[
+                      const SizedBox(width: 5),
+                      FootballTeamLogo(
+                        key: Key('football-leg-away-logo-${leg.matchId}'),
+                        url: match.awayTeamLogo,
+                        sport: match.sport,
+                        size: 18,
+                      ),
+                    ],
+                  ],
                 ),
                 const SizedBox(height: 2),
                 Text(

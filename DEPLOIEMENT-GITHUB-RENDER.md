@@ -135,21 +135,26 @@ par e-mail/Firebase. Les variables SMS (`SMS_PROVIDER`, `TWILIO_*`,
 | `AI_DB_PATH` | `/var/data/ai.sqlite3` (disque persistant) |
 | `AI_DISABLE_SCHEDULER` | `0` |
 | `AI_PREMATCH_WINDOW_HOURS` | `168` (valeur initiale) |
-| `AI_LEAGUES` | `eng.1,fra.1,ger.1,esp.1,ita.1,uefa.champions,uefa.europa,uefa.europa.conf,nba,nfl` (valeur initiale) |
+| `AI_LEAGUES` | `eng.1,fra.1,ger.1,esp.1,ita.1,uefa.champions,uefa.europa,uefa.europa.conf,nba,nfl,eng.2,eng.fa,ita.2,esp.2,fra.2,ned.1,por.1,tur.1,bel.1,sco.1,mex.1,ksa.1,caf.champions,mens-college-basketball,college-football` (valeur initiale) |
 
 **Important :** la configuration déjà enregistrée dans
 `/var/data/ai.sqlite3` est prioritaire sur ces variables d'environnement.
-Après le redéploiement de l'étape 2, ouvrir **Gestion WinnerLife → IA
-autonome** et vérifier :
+Après le redéploiement, ouvrir **Gestion WinnerLife → IA autonome** et
+vérifier :
 
 - **Fenêtre à venir** = **168 h** ;
-- compétitions **NBA** et **NFL** cochées en plus des 8 ligues de football
-  (sinon l'IA reste limitée à l'ancienne configuration football) ;
-- service actif, `dryRun: false`, backend joignable.
+- les **25 compétitions** cochées (21 football, 2 basket, 2 football
+  américain), en plus de la configuration existante si elle ne contient que
+  les 8 ou 10 anciennes compétitions ;
+- service actif, `dryRun: false`, backend joignable ;
+- surveiller `maxMatchesPerCycle` (8 par défaut) et `maxManagedMatches`
+  (60 par défaut, 200 max) : le premier cycle avec 25 ligues peut être long
+  (25 × 9 jours de scoreboards ESPN, 6 requêtes en parallèle).
 
 ESPN reste une source gratuite sans clé : pas de marché « les deux équipes
-marquent », et les cotes NBA/NFL ne sont pas garanties tous les jours ; les
-matchs sans cotes complètes sont ignorés jusqu'au cycle suivant.
+marquent », et les cotes NCAA/NFL/Saudi Pro League ne sont pas garanties tous
+les jours ; les matchs sans cotes complètes sont ignorés jusqu'au cycle
+suivant.
 
 ### Service paiements `winnerlife-payments`
 
