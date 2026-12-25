@@ -24,9 +24,10 @@ Joueur Flutter ──► Backend Node ──► Service paiements (ce dossier) �
      `client_credentials`, création de paiement Web Payment, consultation de
      statut, décaissement configurable).
 3. Un paiement n'est **jamais validé sur un simple retour navigateur** : seule
-   une notification signée HMAC (`POST /webhooks/orange` ou
-   `/webhooks/sandbox`) ou une consultation de statut officielle avec montant
-   et devise identiques fait passer l'intention à `succeeded`.
+   une notification signée HMAC (`POST /webhooks/orange_money` — l'alias
+   `/webhooks/orange` reste accepté — ou `/webhooks/sandbox`) ou une
+   consultation de statut officielle avec montant et devise identiques fait
+   passer l'intention à `succeeded`.
 4. Le service appelle alors le backend Node
    (`POST /api/internal/payments/transactions/:id/confirm` ou `/cancel`) avec
    le jeton de service. En cas d'échec réseau, il réessaie avec un délai
@@ -52,8 +53,10 @@ timeout incertain sur un retrait, conflit avec le backend).
 
 ## Sécurité
 
-- `GET /health` est public (sonde Render). Toutes les autres routes internes
-  exigent `Authorization: Bearer $PAYMENTS_SERVICE_TOKEN`.
+- `GET /health` est public (sonde Render). Toutes les routes de service
+  (`/status`, `/deposits`, `/withdrawals`, `/intents…`, `/reconcile`) exigent
+  `Authorization: Bearer $PAYMENTS_SERVICE_TOKEN`. Seuls les webhooks (signés
+  HMAC) et les pages de paiement/retour sont publics.
 - Les webhooks sont authentifiés par HMAC-SHA256 du corps brut
   (`X-Orange-Signature` côté Orange, `X-Sandbox-Signature` en sandbox),
   comparés en temps constant, et dédupliqués par `event_key`.
@@ -78,7 +81,7 @@ timeout incertain sur un retrait, conflit avec le backend).
 | POST | `/intents/{id}/simulate` | service | simuler succès/échec (sandbox uniquement) |
 | POST | `/reconcile` | service | lancer un rapprochement complet |
 | GET | `/reconciliation` | service | historique des rapprochements |
-| POST | `/webhooks/{sandbox\|orange_money}` | signature HMAC | notification opérateur |
+| POST | `/webhooks/{orange_money\|sandbox}` | signature HMAC | notification opérateur (alias `/webhooks/orange` accepté) |
 | GET | `/sandbox/checkout/{reference}` | jeton signé | page de paiement simulée |
 | GET | `/payment/return`, `/payment/cancel` | public | pages de retour navigateur |
 
@@ -86,10 +89,21 @@ timeout incertain sur un retrait, conflit avec le backend).
 
 Voir `.env.example` pour la liste complète commentée. Points clés :
 
-- `PAYMENTS_PROVIDER=sandbox` par défaut. En `orange_money`, le service
-  refuse les opérations si `ORANGE_CLIENT_ID`, `ORANGE_CLIENT_SECRET`,
-  `ORANGE_MERCHANT_KEY` ou `ORANGE_WEBHOOK_SECRET` manquent (HTTP 503,
-  `provider_not_configured` avec la liste des variables manquantes).
+- `PAYMENTS_PROVIDER=sandbox` par défaut dans `.env.example`, mais le mode
+  sandbox exige l'opt-in explicite `PAYMENTS_ALLOW_SANDBOX=1` (vide par défaut
+  dans `.env.example` et dans `render.yaml`). Sans lui, le service
+  refuse les dépôts/retraits (HTTP 503 `provider_not_configured`,
+  `missing: ["PAYMENTS_ALLOW_SANDBOX"]`, `payoutConfigured: false`) et le
+  backend reste en flux manuel : impossible de créditer de faux GNF par
+  accident sur la base de production.
+- En `orange_money`, le service refuse les opérations si `ORANGE_CLIENT_ID`,
+  `ORANGE_CLIENT_SECRET`, `ORANGE_MERCHANT_KEY` ou `ORANGE_WEBHOOK_SECRET`
+  manquent (HTTP 503, `provider_not_configured` avec la liste des variables
+  manquantes).
+- `ORANGE_NOTIF_URL` vide = `{PAYMENTS_PUBLIC_URL}/webhooks/orange_money`
+  (route canonique du webhook Orange ; l'alias `/webhooks/orange` reste
+  accepté). Si vous fixez l'URL à la main, elle doit finir par
+  `/webhooks/orange_money` ou `/webhooks/orange`.
 - `ORANGE_COLLECTION_URL`, `ORANGE_STATUS_URL`, `ORANGE_STATUS_METHOD`,
   `ORANGE_PAYOUT_URL`, `ORANGE_BALANCE_URL`, `ORANGE_RETURN_URL`,
   `ORANGE_CANCEL_URL`, `ORANGE_NOTIF_URL` permettent d'adapter le connecteur
@@ -112,6 +126,9 @@ Démarrage local (sandbox) :
 
 ```powershell
 .\run-payments.bat
+# Au premier lancement, .env est copié depuis .env.example :
+# mettre PAYMENTS_ALLOW_SANDBOX=1 dans payments\.env pour activer la
+# simulation locale (jamais sur la base de production), puis relancer.
 # http://127.0.0.1:8020/health
 # http://127.0.0.1:8020/docs
 ```
@@ -121,16 +138,32 @@ Démarrage local (sandbox) :
 Le service est déclaré dans `render.yaml` (`winnerlife-payments`, `rootDir:
 payments`, disque persistant `/var/data`, `PAYMENTS_DB_PATH=/var/data/payments.sqlite3`).
 
-1. Déployer le blueprint ; renseigner `PAYMENTS_SERVICE_TOKEN` (identique à
-   celui du backend Node), `BACKEND_URL=https://winnerlife-guin-e-2.onrender.com`,
-   `PAYMENTS_PUBLIC_URL=https://winnerlife-payments.onrender.com`.
-2. Laisser `PAYMENTS_PROVIDER=sandbox` pour valider le parcours de bout en bout.
-3. Pour passer en réel : renseigner les identifiants Orange
+1. Déployer/rafraîchir le blueprint `render.yaml` : services `winnerlife-guin-e-2`
+   (backend Node) et `winnerlife-payments` (ce service). Vérifier
+   `GET https://winnerlife-payments.onrender.com/health` → `{"status":"ok",...}`.
+2. Renseigner côté **backend** `PAYMENTS_SERVICE_URL=https://winnerlife-payments.onrender.com`
+   et `PAYMENTS_SERVICE_TOKEN=<jeton long aléatoire>`, puis redéployer le backend.
+3. Renseigner côté **service paiements** exactement le même
+   `PAYMENTS_SERVICE_TOKEN`, `BACKEND_URL=https://winnerlife-guin-e-2.onrender.com`,
+   `PAYMENTS_PUBLIC_URL=https://winnerlife-payments.onrender.com`,
+   `SANDBOX_WEBHOOK_SECRET=<autre chaîne aléatoire longue>`.
+4. Test sandbox éventuel (facultatif, jamais durablement sur la production) :
+   `PAYMENTS_PROVIDER=sandbox` + ajouter `PAYMENTS_ALLOW_SANDBOX=1` dans le
+   tableau de bord Render du service paiements. Un dépôt crée un vrai crédit
+   GNF dans la base reliée : à réserver à un compte de test, puis retirer
+   `PAYMENTS_ALLOW_SANDBOX`.
+5. Passage en réel : renseigner les identifiants Orange remis par Orange Guinée
    (`ORANGE_CLIENT_ID`, `ORANGE_CLIENT_SECRET`, `ORANGE_MERCHANT_KEY`,
-   `ORANGE_WEBHOOK_SECRET`, `ORANGE_NOTIF_URL` et, si le contrat le prévoit,
-   `ORANGE_PAYOUT_URL`), puis `PAYMENTS_PROVIDER=orange_money`.
-4. Vérifier `GET https://winnerlife-payments.onrender.com/health` puis, depuis
-   Gestion WinnerLife → Paiements → Agrégateur, l'état « prêt ».
+   `ORANGE_WEBHOOK_SECRET`), laisser `ORANGE_NOTIF_URL` vide (ou mettre
+   `https://winnerlife-payments.onrender.com/webhooks/orange_money`), et, si le
+   contrat le prévoit, `ORANGE_PAYOUT_URL`, `ORANGE_BALANCE_URL`,
+   `ORANGE_COLLECTION_URL`, `ORANGE_STATUS_URL`. Puis
+   `PAYMENTS_PROVIDER=orange_money` (et retirer `PAYMENTS_ALLOW_SANDBOX`).
+   Sans `ORANGE_PAYOUT_URL`, les retraits restent en validation manuelle.
+6. Vérifier `GET https://winnerlife-payments.onrender.com/health` (doit
+   afficher `"mode":"live"`), puis depuis Gestion WinnerLife → Paiements →
+   Agrégateur : état « Production », `providerConfigured: true`, aucun secret
+   affiché.
 
 > `plan: starter` est recommandé : en `free`, le service s'endort après
 > 15 minutes sans trafic (le rapprochement périodique s'arrête et le premier

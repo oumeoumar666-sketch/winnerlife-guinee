@@ -82,6 +82,11 @@ class PaymentConfig:
     allowed_currencies: tuple[str, ...] = ("GNF",)
 
     # --- Sandbox -----------------------------------------------------------
+    # Le mode sandbox crédite le portefeuille sans argent réel : il doit rester
+    # désactivé par défaut (jamais de « robinet à faux GNF » sur la base de
+    # production). Pour un test de bout en bout uniquement :
+    # PAYMENTS_ALLOW_SANDBOX=1, puis revenir à orange_money.
+    allow_sandbox: bool = False
     sandbox_webhook_secret: str = "sandbox-webhook-secret"
     sandbox_payout_outcome: str = "pending"
     sandbox_float_gnf: int = 10_000_000
@@ -129,7 +134,10 @@ class PaymentConfig:
         if not self.orange_status_url:
             self.orange_status_url = base + "/transactionstatus"
         if not self.orange_notif_url:
-            self.orange_notif_url = f"{self.public_url}/webhooks/orange"
+            # Doit correspondre à la route POST /webhooks/{provider} avec le nom
+            # exact du fournisseur (`orange_money`). L'alias historique
+            # `/webhooks/orange` reste accepté côté webhook.
+            self.orange_notif_url = f"{self.public_url}/webhooks/orange_money"
         if not self.orange_return_url:
             self.orange_return_url = f"{self.public_url}/payment/return"
         if not self.orange_cancel_url:
@@ -167,6 +175,7 @@ class PaymentConfig:
             max_amount_gnf=_int_env(
                 "PAYMENTS_MAX_AMOUNT_GNF", 100_000_000, minimum=1
             ),
+            allow_sandbox=_bool_env("PAYMENTS_ALLOW_SANDBOX", False),
             sandbox_webhook_secret=_env(
                 "SANDBOX_WEBHOOK_SECRET", "sandbox-webhook-secret"
             ),
@@ -238,6 +247,8 @@ class PaymentConfig:
     def provider_missing(self) -> list[str]:
         if self.provider == "orange_money":
             return self.orange_missing_config()
+        if self.provider == "sandbox" and not self.allow_sandbox:
+            return ["PAYMENTS_ALLOW_SANDBOX"]
         return []
 
     @property
@@ -261,7 +272,8 @@ class PaymentConfig:
             "providerConfigured": self.provider_ready,
             "providerMissing": self.provider_missing(),
             "payoutConfigured": (
-                self.provider == "sandbox" or bool(self.orange_payout_url)
+                (self.provider == "sandbox" and self.allow_sandbox)
+                or (self.provider == "orange_money" and bool(self.orange_payout_url))
             ),
             "currency": (
                 "GNF" if self.provider == "sandbox" else self.orange_currency

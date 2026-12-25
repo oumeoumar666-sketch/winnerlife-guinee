@@ -150,6 +150,7 @@ def make_config(**overrides) -> PaymentConfig:
         "disable_scheduler": True,
         "sandbox_webhook_secret": "sandbox-secret",
         "sandbox_payout_outcome": "pending",
+        "allow_sandbox": True,
         "callback_retry_base_seconds": 5,
         "callback_max_attempts": 3,
         "reconcile_min_age_seconds": 0,

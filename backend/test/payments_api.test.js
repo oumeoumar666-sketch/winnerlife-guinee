@@ -110,6 +110,10 @@ function disabledSuite(name, options) {
       assert.equal(deposit.body.status, 'pending');
       assert.equal(deposit.body.newBalanceGNF, 0);
 
+      const health = await call(base, 'GET', '/api/health');
+      assert.equal(health.status, 200);
+      assert.equal(health.body.payments, 'disabled');
+
       // Confirmation manuelle par l'administrateur comme avant.
       const confirmed = await call(
         base,
@@ -502,6 +506,10 @@ function activeSuite(name, options) {
       assert.equal(deposit.body.paymentError, null);
       assert.equal(deposit.body.newBalanceGNF, 0, 'aucun crédit avant validation opérateur');
       assert.equal(deposit.body.paymentFallbackReason, undefined);
+
+      const health = await call(base, 'GET', '/api/health');
+      assert.equal(health.status, 200);
+      assert.equal(health.body.payments, 'configured');
 
       const creation = received.find(
         (entry) =>
