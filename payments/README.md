@@ -1,4 +1,16 @@
-# Agrégateur de paiements WinnerLife
+# Agrégateur de paiements WinnerLife (service Python historique)
+
+> **Désormais optionnel.** L'agrégateur de paiements par défaut vit
+> directement dans le backend Node (`backend/src/payments_aggregator*.js`,
+> `backend/src/payments_provider_*.js`) : il appelle en direct les API
+> officielles Orange Money Guinée et MTN MoMo, sans instance Render
+> supplémentaire ni commission d'agrégateur tiers. Voir la section
+> « Agrégateur de paiements interne » de `backend/README.md`.
+>
+> Ce service Python reste dans le dépôt (connecteur ComptwaPay, tests) mais
+> n'est plus déclaré dans `render.yaml`. Il n'est utilisé que si
+> `PAYMENTS_SERVICE_URL` est défini sur le backend, car cette variable est
+> prioritaire sur l'agrégateur interne.
 
 Service Python (FastAPI) qui automatise les dépôts et retraits Mobile Money
 **sans jamais toucher directement aux soldes** : le backend Node reste
@@ -174,14 +186,16 @@ Démarrage local (sandbox) :
 # http://127.0.0.1:8020/docs
 ```
 
-## Déploiement Render
+## Déploiement Render (optionnel — non déclaré dans `render.yaml`)
 
-Le service est déclaré dans `render.yaml` (`winnerlife-payments`, `rootDir:
-payments`, disque persistant `/var/data`, `PAYMENTS_DB_PATH=/var/data/payments.sqlite3`).
+Le service n'est plus déclaré dans `render.yaml` : le blueprint ne déploie
+plus que le backend Node (qui embarque l'agrégateur interne) et le service IA.
+Ne suivre les étapes ci-dessous que pour revenir volontairement à ce service
+Python (plan `starter` recommandé, commission ComptwaPay ou frais opérateurs).
 
-1. Déployer/rafraîchir le blueprint `render.yaml` : services `winnerlife-guin-e-2`
-   (backend Node) et `winnerlife-payments` (ce service). Vérifier
-   `GET https://winnerlife-payments.onrender.com/health` → `{"status":"ok",...}`.
+0. Créer manuellement un service Web Render (`winnerlife-payments`, `rootDir:
+   payments`, disque persistant `/var/data`, `PAYMENTS_DB_PATH=/var/data/payments.sqlite3`).
+1. Vérifier `GET https://winnerlife-payments.onrender.com/health` → `{"status":"ok",...}`.
 2. Renseigner côté **backend** `PAYMENTS_SERVICE_URL=https://winnerlife-payments.onrender.com`
    et `PAYMENTS_SERVICE_TOKEN=<jeton long aléatoire>`, puis redéployer le backend.
 3. Renseigner côté **service paiements** exactement le même
