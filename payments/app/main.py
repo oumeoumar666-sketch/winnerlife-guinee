@@ -192,12 +192,20 @@ def create_app(
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
+        # Mode public sans secret : sandbox, test (clé ComptwaPay `cpt_test_…`
+        # explicitement autorisée) ou live.
+        summary_mode = config.public_summary().get("mode")
+        mode = (
+            summary_mode
+            if summary_mode in ("sandbox", "test", "live")
+            else ("sandbox" if provider.name == "sandbox" else "live")
+        )
         return {
             "status": "ok",
             "service": "winnerlife-payments",
             "version": __version__,
             "provider": provider.name,
-            "mode": "sandbox" if provider.name == "sandbox" else "live",
+            "mode": mode,
         }
 
     @app.get("/status", dependencies=[Depends(require_service)])

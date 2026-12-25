@@ -13,9 +13,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-PROVIDERS = ("sandbox", "orange_money")
+PROVIDERS = ("sandbox", "orange_money", "comptwapay")
 PAYOUT_OUTCOMES = ("pending", "success", "failed")
 DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "data" / "payments.sqlite3"
+DEFAULT_COMPTWAPAY_BASE_URL = "https://comptwapay.com/api/v1"
+DEFAULT_COMPTWAPAY_RATES_URL = "https://comptwapay.com/api/moyens"
 
 
 class ConfigError(ValueError):
@@ -52,6 +54,18 @@ def _float_env(name: str, default: float, *, minimum: float = 0.1) -> float:
     except ValueError:
         return default
     return value if value >= minimum else default
+
+
+def _positive_float_env(name: str, default: float = 0.0) -> float:
+    """Flottant strictement positif, ou `default` si vide/invalide/nul."""
+    raw = _env(name)
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        return default
+    return value if value > 0 else default
 
 
 def _bool_env(name: str, default: bool = False) -> bool:
@@ -110,6 +124,31 @@ class PaymentConfig:
     orange_cancel_url: str = ""
     orange_notif_url: str = ""
 
+    # --- ComptwaPay (Mobile Money & carte, Guinée) --------------------------
+    # Dépôts par lien de caisse ComptwaPay (MTN MoMo, Soutra Money, Orange
+    # Money, carte). ComptwaPay n'effectue pas encore de retraits vers la
+    # Guinée : les retraits restent en validation manuelle. Les montants sont
+    # exprimés en F CFA (XOF) côté ComptwaPay et payés en GNF par le joueur au
+    # taux du jour ; la conversion GNF → XOF est faite à la création du dépôt.
+    comptwapay_api_key: str = ""
+    comptwapay_webhook_secret: str = ""
+    comptwapay_base_url: str = DEFAULT_COMPTWAPAY_BASE_URL
+    comptwapay_rates_url: str = DEFAULT_COMPTWAPAY_RATES_URL
+    comptwapay_country: str = "gn"
+    comptwapay_timeout_seconds: float = 15.0
+    # Frais d'encaissement ComptwaPay : "marchand" (déduits du marchand,
+    # défaut ComptwaPay) ou "client" (ajoutés au total payé par le joueur).
+    comptwapay_frais: str = "marchand"
+    comptwapay_return_url: str = ""
+    comptwapay_notif_url: str = ""
+    # Taux fixe optionnel (GNF pour 1 XOF). 0 = taux du jour lu sur
+    # /api/moyens (recommandé). Utile en cas d'urgence ou pour un test.
+    comptwapay_fixed_rate_gnf_per_xof: float = 0.0
+    # Une clé de test `cpt_test_…` produit de faux paiements « réussis » sans
+    # argent réel : elle est refusée tant que COMPTWAPAY_ALLOW_TEST=1 n'est pas
+    # défini explicitement (jamais durablement sur la base de production).
+    allow_comptwapay_test: bool = False
+
     # --- Divers ------------------------------------------------------------
     extra: dict[str, Any] = field(default_factory=dict)
 
@@ -142,6 +181,26 @@ class PaymentConfig:
             self.orange_return_url = f"{self.public_url}/payment/return"
         if not self.orange_cancel_url:
             self.orange_cancel_url = f"{self.public_url}/payment/cancel"
+        self.comptwapay_api_key = (self.comptwapay_api_key or "").strip()
+        self.comptwapay_webhook_secret = (
+            self.comptwapay_webhook_secret or ""
+        ).strip()
+        self.comptwapay_base_url = (
+            self.comptwapay_base_url or DEFAULT_COMPTWAPAY_BASE_URL
+        ).strip().rstrip("/")
+        self.comptwapay_rates_url = (
+            self.comptwapay_rates_url or DEFAULT_COMPTWAPAY_RATES_URL
+        ).strip()
+        self.comptwapay_country = (self.comptwapay_country or "gn").strip().lower()
+        self.comptwapay_frais = (self.comptwapay_frais or "marchand").strip().lower()
+        if not self.comptwapay_timeout_seconds or self.comptwapay_timeout_seconds <= 0:
+            self.comptwapay_timeout_seconds = 15.0
+        if not self.comptwapay_return_url:
+            self.comptwapay_return_url = f"{self.public_url}/payment/return"
+        if not self.comptwapay_notif_url:
+            # À déclarer dans le tableau de bord ComptwaPay (onglet
+            # Développeurs → Webhooks) : URL publique HTTPS de ce service.
+            self.comptwapay_notif_url = f"{self.public_url}/webhooks/comptwapay"
 
     @classmethod
     def from_env(cls) -> "PaymentConfig":
@@ -206,6 +265,25 @@ class PaymentConfig:
             orange_return_url=_env("ORANGE_RETURN_URL"),
             orange_cancel_url=_env("ORANGE_CANCEL_URL"),
             orange_notif_url=_env("ORANGE_NOTIF_URL"),
+            comptwapay_api_key=_env("COMPTWAPAY_API_KEY"),
+            comptwapay_webhook_secret=_env("COMPTWAPAY_WEBHOOK_SECRET"),
+            comptwapay_base_url=_env(
+                "COMPTWAPAY_BASE_URL", DEFAULT_COMPTWAPAY_BASE_URL
+            ),
+            comptwapay_rates_url=_env(
+                "COMPTWAPAY_RATES_URL", DEFAULT_COMPTWAPAY_RATES_URL
+            ),
+            comptwapay_country=_env("COMPTWAPAY_COUNTRY", "gn"),
+            comptwapay_frais=_env("COMPTWAPAY_FRAIS", "marchand"),
+            comptwapay_timeout_seconds=_float_env(
+                "COMPTWAPAY_TIMEOUT_SECONDS", 15.0, minimum=1.0
+            ),
+            comptwapay_return_url=_env("COMPTWAPAY_RETURN_URL"),
+            comptwapay_notif_url=_env("COMPTWAPAY_NOTIF_URL"),
+            comptwapay_fixed_rate_gnf_per_xof=_positive_float_env(
+                "COMPTWAPAY_FIXED_RATE_GNF_PER_XOF", 0.0
+            ),
+            allow_comptwapay_test=_bool_env("COMPTWAPAY_ALLOW_TEST", False),
         )
 
     # --- Validation --------------------------------------------------------
@@ -226,6 +304,10 @@ class PaymentConfig:
             )
         if self.provider == "orange_money":
             errors.extend(self.orange_missing_config())
+        if self.provider == "comptwapay":
+            errors.extend(self.comptwapay_missing_config())
+            if self.comptwapay_frais not in ("marchand", "client"):
+                errors.append("COMPTWAPAY_FRAIS invalide : marchand ou client")
         return errors
 
     def orange_missing_config(self) -> list[str]:
@@ -244,9 +326,30 @@ class PaymentConfig:
             missing.append("ORANGE_NOTIF_URL")
         return missing
 
+    @property
+    def is_test_key(self) -> bool:
+        """Vrai si la clé ComptwaPay est une clé de test (jamais exposée)."""
+        return self.comptwapay_api_key.startswith("cpt_test_")
+
+    def comptwapay_missing_config(self) -> list[str]:
+        missing: list[str] = []
+        if not self.comptwapay_api_key:
+            missing.append("COMPTWAPAY_API_KEY")
+        if not self.comptwapay_webhook_secret:
+            missing.append("COMPTWAPAY_WEBHOOK_SECRET")
+        if (
+            self.comptwapay_api_key
+            and self.is_test_key
+            and not self.allow_comptwapay_test
+        ):
+            missing.append("COMPTWAPAY_ALLOW_TEST")
+        return missing
+
     def provider_missing(self) -> list[str]:
         if self.provider == "orange_money":
             return self.orange_missing_config()
+        if self.provider == "comptwapay":
+            return self.comptwapay_missing_config()
         if self.provider == "sandbox" and not self.allow_sandbox:
             return ["PAYMENTS_ALLOW_SANDBOX"]
         return []
@@ -266,9 +369,15 @@ class PaymentConfig:
 
     def public_summary(self) -> dict[str, Any]:
         """Résumé sûr pour /status et l'écran Gestion (aucun secret)."""
+        if self.provider == "sandbox":
+            mode = "sandbox"
+        elif self.provider == "comptwapay" and self.is_test_key:
+            mode = "test"
+        else:
+            mode = "live"
         return {
             "provider": self.provider,
-            "mode": "sandbox" if self.provider == "sandbox" else "live",
+            "mode": mode,
             "providerConfigured": self.provider_ready,
             "providerMissing": self.provider_missing(),
             "payoutConfigured": (
@@ -276,7 +385,9 @@ class PaymentConfig:
                 or (self.provider == "orange_money" and bool(self.orange_payout_url))
             ),
             "currency": (
-                "GNF" if self.provider == "sandbox" else self.orange_currency
+                "GNF"
+                if self.provider in ("sandbox", "comptwapay")
+                else self.orange_currency
             ),
             "collectionTtlSeconds": self.collection_ttl_seconds,
         }
