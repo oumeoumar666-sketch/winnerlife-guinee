@@ -178,8 +178,11 @@ services:
   # (PAYMENTS_SERVICE_URL ci-dessus) avec le jeton PAYMENTS_SERVICE_TOKEN.
   # Le service rappelle le backend via BACKEND_URL avec le même jeton.
   #
-  # Tant que les identifiants Orange ne sont pas renseignés, le service crée
-  # sans opérations (503 provider_not_configured) et le backend reste en flux
+  # Fournisseur par défaut : comptwapay (encaissements Mobile Money MTN /
+  # Soutra / Orange et carte en Guinée, montants convertis en F CFA, retraits
+  # en validation manuelle). Tant que COMPTWAPAY_API_KEY et
+  # COMPTWAPAY_WEBHOOK_SECRET ne sont pas renseignés, le service répond 503
+  # provider_not_configured (aucun secret exposé) et le backend reste en flux
   # Mobile Money manuel. Le mode sandbox (page de paiement simulée qui crédite
   # de vrais GNF dans le backend relié) est désactivé par défaut : ne mettre
   # PAYMENTS_ALLOW_SANDBOX=1 que pour un test limité sur un compte de test.
@@ -214,10 +217,30 @@ services:
       # Base SQLite sur le disque persistant monté ci-dessus.
       - key: PAYMENTS_DB_PATH
         value: /var/data/payments.sqlite3
-      # sandbox = simulation sans argent réel (exige PAYMENTS_ALLOW_SANDBOX=1) ;
-      # orange_money = API officielle Orange Money (identifiants ci-dessous).
+      # comptwapay = encaissements ComptwaPay (recommandé) ;
+      # orange_money = API officielle Orange Money (identifiants ci-dessous) ;
+      # sandbox = simulation sans argent réel (exige PAYMENTS_ALLOW_SANDBOX=1).
       - key: PAYMENTS_PROVIDER
-        value: sandbox
+        value: comptwapay
+      # --- ComptwaPay : à renseigner dans le tableau de bord Render ---------
+      # Clé API cpt_live_… (ou cpt_test_… uniquement avec COMPTWAPAY_ALLOW_TEST=1).
+      - key: COMPTWAPAY_API_KEY
+        sync: false
+      # Secret de signature affiché dans ComptwaPay → Développeurs → Webhooks,
+      # avec l'URL https://winnerlife-payments.onrender.com/webhooks/comptwapay.
+      - key: COMPTWAPAY_WEBHOOK_SECRET
+        sync: false
+      # marchand (défaut : frais déduits du marchand) ou client (ajoutés au
+      # montant payé par le joueur).
+      - key: COMPTWAPAY_FRAIS
+        value: marchand
+      # 1 uniquement pour tester avec une clé cpt_test_… (paiements fictifs,
+      # aucun argent réel). Laisser 0 en production.
+      - key: COMPTWAPAY_ALLOW_TEST
+        value: "0"
+      # Optionnels : COMPTWAPAY_FIXED_RATE_GNF_PER_XOF (vide/0 = taux du jour
+      # sur https://comptwapay.com/api/moyens), COMPTWAPAY_NOTIF_URL (défaut
+      # https://winnerlife-payments.onrender.com/webhooks/comptwapay).
       # Mode sandbox désactivé par défaut (aucun crédit simulé). Pour un test de
       # bout en bout uniquement, ajouter PAYMENTS_ALLOW_SANDBOX=1 dans le
       # tableau de bord Render (il crédite de vrais GNF dans le backend relié),
@@ -227,7 +250,7 @@ services:
         sync: false
       - key: PAYMENTS_DISABLE_SCHEDULER
         value: "0"
-      # --- Orange Money (API officielle) : à renseigner pour le mode réel ----
+      # --- Orange Money (variante) : à renseigner pour PAYMENTS_PROVIDER=orange_money
       - key: ORANGE_CLIENT_ID
         sync: false
       - key: ORANGE_CLIENT_SECRET

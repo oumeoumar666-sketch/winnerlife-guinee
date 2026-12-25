@@ -13,11 +13,13 @@ from .base import (
     normalize_status,
     parse_amount,
 )
+from .comptwapay import ComptwaPayProvider
 from .orange_money import OrangeMoneyProvider
 from .sandbox import SandboxProvider
 
 __all__ = [
     "CollectionRequest",
+    "ComptwaPayProvider",
     "FloatSnapshot",
     "OrangeMoneyProvider",
     "PayoutRequest",
@@ -35,7 +37,9 @@ __all__ = [
 
 
 def build_provider(config):
-    """Construit la passerelle configurée (sandbox ou Orange Money)."""
+    """Construit la passerelle configurée (sandbox, ComptwaPay ou Orange Money)."""
+    if config.provider == "comptwapay":
+        return ComptwaPayProvider(config)
     if config.provider == "orange_money":
         return OrangeMoneyProvider(config)
     return SandboxProvider(config)

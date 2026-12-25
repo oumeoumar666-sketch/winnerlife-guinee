@@ -2,7 +2,7 @@
 
 Responsabilités :
 - créer une intention de dépôt (encaissement) ou de retrait (décaissement) ;
-- appeler la passerelle configurée (sandbox ou Orange Money) ;
+- appeler la passerelle configurée (sandbox, ComptwaPay ou Orange Money) ;
 - valider les webhooks signés et interroger le statut de l'opérateur ;
 - tenir une machine à états idempotente ;
 - demander au backend Node de créditer, confirmer ou rembourser la transaction ;
@@ -173,7 +173,7 @@ class PaymentService:
                 message = (
                     "Mode sandbox désactivé : définir PAYMENTS_ALLOW_SANDBOX=1 "
                     "uniquement pour un test (aucun argent réel), ou passer en "
-                    "orange_money avec les identifiants Orange."
+                    "comptwapay / orange_money avec les identifiants requis."
                 )
             else:
                 message = (
@@ -193,6 +193,16 @@ class PaymentService:
                 status=503,
                 extra={"missing": ["ORANGE_PAYOUT_URL"]},
             )
+        if payout and self.provider.name == "comptwapay":
+            # ComptwaPay ne propose pas encore de payouts vers la Guinée :
+            # les retraits restent en validation manuelle (repli côté backend).
+            raise PaymentServiceError(
+                "Décaissement automatique ComptwaPay indisponible pour la Guinée : "
+                "le retrait reste en validation manuelle.",
+                code="payout_not_configured",
+                status=503,
+                extra={"missing": []},
+            )
 
     @staticmethod
     def _normalize_operator(raw: Any, provider_name: str) -> str:
@@ -204,7 +214,11 @@ class PaymentService:
         cleaned = text.replace(" ", "_").replace("-", "_")
         if cleaned:
             return cleaned[:40]
-        return "orange_money" if provider_name == "orange_money" else "sandbox"
+        if provider_name == "orange_money":
+            return "orange_money"
+        if provider_name == "comptwapay":
+            return "comptwapay"
+        return "sandbox"
 
     def _validate_request(self, payload: Any, *, kind: str) -> dict[str, Any]:
         if not isinstance(payload, dict):
@@ -230,7 +244,11 @@ class PaymentService:
             )
         currency = str(
             payload.get("currency")
-            or ("GNF" if self.provider.name == "sandbox" else self.config.orange_currency)
+            or (
+                "GNF"
+                if self.provider.name in ("sandbox", "comptwapay")
+                else self.config.orange_currency
+            )
         ).strip().upper()
         if currency not in self.config.allowed_currencies:
             raise PaymentServiceError(
@@ -354,7 +372,11 @@ class PaymentService:
             transaction_id=data["transaction_id"],
             return_url=data["return_url"],
             cancel_url=data["cancel_url"],
-            notif_url=self.config.orange_notif_url,
+            notif_url=(
+                self.config.comptwapay_notif_url
+                if self.provider.name == "comptwapay"
+                else self.config.orange_notif_url
+            ),
             metadata={"operator": data["operator"]},
         )
         try:
@@ -648,12 +670,17 @@ class PaymentService:
     async def handle_webhook(
         self, provider_name: str, raw_body: bytes, headers: Mapping[str, str]
     ) -> dict[str, Any]:
-        # `orange_money` est le nom canonique ; `/webhooks/orange` reste accepté
-        # (alias historique/URL déjà configurée chez l'opérateur).
+        # `orange_money` et `comptwapay` sont les noms canoniques ; les alias
+        # (`/webhooks/orange`, `/webhooks/comptwa-pay`…) restent acceptés.
         requested = str(provider_name or "").strip().lower()
-        canonical = (
-            "orange_money" if requested in ("orange", "orange-money") else requested
-        )
+        aliases = {
+            "orange": "orange_money",
+            "orange-money": "orange_money",
+            "comptwa": "comptwapay",
+            "comptwa-pay": "comptwapay",
+            "comptwa_pay": "comptwapay",
+        }
+        canonical = aliases.get(requested, requested)
         provider_name = canonical
         if provider_name != self.provider.name:
             raise PaymentServiceError(
@@ -690,7 +717,11 @@ class PaymentService:
                 "Corps de webhook invalide", code="invalid_webhook", status=400
             )
         try:
-            event = self.provider.parse_webhook(payload, raw_body)
+            parse_with_headers = getattr(self.provider, "parse_webhook_with_headers", None)
+            if callable(parse_with_headers):
+                event = parse_with_headers(payload, raw_body, headers)
+            else:
+                event = self.provider.parse_webhook(payload, raw_body)
         except ProviderError as error:
             raise PaymentServiceError(error.message, code=error.code, status=400) from error
         inserted = self.storage.record_webhook(
@@ -750,6 +781,12 @@ class PaymentService:
     async def _apply_event(
         self, intent: Mapping[str, Any], event: WebhookEvent, *, source: str
     ) -> dict[str, Any]:
+        align = getattr(self.provider, "align_event_amount", None)
+        if callable(align):
+            # Certaines passerelles (ComptwaPay : montants en XOF) vérifient
+            # et ramènent le montant de l'événement dans le référentiel de
+            # l'intention avant le contrôle générique ci-dessous.
+            event = align(intent, event)
         current_status = str(intent.get("status") or "initiated")
         kind = str(intent.get("kind") or "deposit")
         amount_ok = event.amount_gnf is None or int(event.amount_gnf) == int(

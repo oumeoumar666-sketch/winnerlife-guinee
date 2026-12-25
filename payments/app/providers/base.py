@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
@@ -136,7 +137,11 @@ def parse_amount(value: Any) -> int | None:
 
 
 def _clean_key(raw: Any) -> str:
-    return str(raw or "").strip().upper().replace("-", "_").replace(" ", "_")
+    text = str(raw or "").strip().upper().replace("-", "_").replace(" ", "_")
+    # Retire les accents (« expirée » → « EXPIREE », « échoué » → « ECHOUE »)
+    # pour que les statuts français de ComptwaPay soient reconnus.
+    decomposed = unicodedata.normalize("NFKD", text)
+    return "".join(char for char in decomposed if not unicodedata.combining(char))
 
 
 def normalize_status(raw: Any) -> str:
@@ -154,6 +159,8 @@ def normalize_status(raw: Any) -> str:
         "REFUS",
         "ECHEC",
         "ÉCHEC",
+        "ECHOU",
+        "ANNULE",
         "KO",
     )
     expired_tokens = ("EXPIRE", "TIMEOUT", "TIMED_OUT")
@@ -166,6 +173,7 @@ def normalize_status(raw: Any) -> str:
         "CONFIRMED",
         "DISBURSED",
         "PAYMENT_DONE",
+        "REUSSI",
         "OK",
     )
     processing_tokens = (
@@ -185,6 +193,7 @@ def normalize_status(raw: Any) -> str:
         "AUTHORIZED",
         "OPEN",
         "STARTED",
+        "ATTENTE",
     )
     if any(token in key for token in failed_tokens):
         return "failed"
