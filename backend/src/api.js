@@ -493,6 +493,9 @@ function createApi({
       sms: sms?.name ?? 'none',
       email: email?.name ?? 'none',
       firebase: firebase?.enabled ? firebase.projectId : 'none',
+      // Indique seulement si l'agrégateur de paiements est configuré côté
+      // backend (PAYMENTS_SERVICE_URL + PAYMENTS_SERVICE_TOKEN), sans secret.
+      payments: paymentsConfigured() ? 'configured' : 'disabled',
       smsLoginEnabled: Boolean(smsLoginEnabled),
       devCodes,
       time: new Date().toISOString(),

@@ -37,11 +37,12 @@ class SandboxProvider:
 
     @property
     def is_configured(self) -> bool:
-        return True
+        # Jamais de crédits simulés sans opt-in explicite PAYMENTS_ALLOW_SANDBOX=1.
+        return bool(self.config.allow_sandbox)
 
     @property
     def missing_config(self) -> list[str]:
-        return []
+        return [] if self.config.allow_sandbox else ["PAYMENTS_ALLOW_SANDBOX"]
 
     def checkout_token(self, reference: str) -> str:
         return hmac.new(

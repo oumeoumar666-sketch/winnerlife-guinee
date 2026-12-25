@@ -168,12 +168,22 @@ class PaymentService:
                 status=503,
             )
         if not self.provider.is_configured:
+            missing = list(self.provider.missing_config)
+            if self.provider.name == "sandbox" and not self.config.allow_sandbox:
+                message = (
+                    "Mode sandbox désactivé : définir PAYMENTS_ALLOW_SANDBOX=1 "
+                    "uniquement pour un test (aucun argent réel), ou passer en "
+                    "orange_money avec les identifiants Orange."
+                )
+            else:
+                message = (
+                    "Passerelle de paiement non configurée : " + ", ".join(missing)
+                )
             raise PaymentServiceError(
-                "Passerelle de paiement non configurée : "
-                + ", ".join(self.provider.missing_config),
+                message,
                 code="provider_not_configured",
                 status=503,
-                extra={"missing": self.provider.missing_config},
+                extra={"missing": missing},
             )
         if payout and self.provider.name == "orange_money" and not self.config.orange_payout_url:
             raise PaymentServiceError(
@@ -638,6 +648,13 @@ class PaymentService:
     async def handle_webhook(
         self, provider_name: str, raw_body: bytes, headers: Mapping[str, str]
     ) -> dict[str, Any]:
+        # `orange_money` est le nom canonique ; `/webhooks/orange` reste accepté
+        # (alias historique/URL déjà configurée chez l'opérateur).
+        requested = str(provider_name or "").strip().lower()
+        canonical = (
+            "orange_money" if requested in ("orange", "orange-money") else requested
+        )
+        provider_name = canonical
         if provider_name != self.provider.name:
             raise PaymentServiceError(
                 "Fournisseur de paiement inactif", code="unknown_provider", status=404

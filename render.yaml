@@ -1,8 +1,9 @@
-# Déploiement Render du backend WinnerLife.
+# Déploiement Render de WinnerLife (Blueprint) : backend Node, service IA et
+# service de paiements.
 #
 # Ce fichier est un « Blueprint » Render : dans le tableau de bord, choisir
-# New → Blueprint, connecter le dépôt, puis appliquer. Le service doit avoir
-# pour racine le dossier `backend`.
+# New → Blueprint, connecter le dépôt, puis appliquer. Chaque service déclare
+# son rootDir (`backend`, `ai`, `payments`).
 #
 # Après le déploiement, vérifier :
 #   curl https://<service>.onrender.com/api/health
@@ -177,9 +178,11 @@ services:
   # (PAYMENTS_SERVICE_URL ci-dessus) avec le jeton PAYMENTS_SERVICE_TOKEN.
   # Le service rappelle le backend via BACKEND_URL avec le même jeton.
   #
-  # Tant que les identifiants Orange ne sont pas renseignés, laisser
-  # PAYMENTS_PROVIDER=sandbox : le parcours complet (page de paiement simulée,
-  # webhooks signés, rappels backend) est testable sans mouvement d'argent.
+  # Tant que les identifiants Orange ne sont pas renseignés, le service crée
+  # sans opérations (503 provider_not_configured) et le backend reste en flux
+  # Mobile Money manuel. Le mode sandbox (page de paiement simulée qui crédite
+  # de vrais GNF dans le backend relié) est désactivé par défaut : ne mettre
+  # PAYMENTS_ALLOW_SANDBOX=1 que pour un test limité sur un compte de test.
   # Le backend Node reste l'unique autorité du portefeuille et du journal
   # `transactions` : ce service ne fait que confirmer/annuler des transactions.
   #
@@ -211,9 +214,14 @@ services:
       # Base SQLite sur le disque persistant monté ci-dessus.
       - key: PAYMENTS_DB_PATH
         value: /var/data/payments.sqlite3
-      # sandbox = simulation sans argent réel ; orange_money = API officielle.
+      # sandbox = simulation sans argent réel (exige PAYMENTS_ALLOW_SANDBOX=1) ;
+      # orange_money = API officielle Orange Money (identifiants ci-dessous).
       - key: PAYMENTS_PROVIDER
         value: sandbox
+      # Mode sandbox désactivé par défaut (aucun crédit simulé). Pour un test de
+      # bout en bout uniquement, ajouter PAYMENTS_ALLOW_SANDBOX=1 dans le
+      # tableau de bord Render (il crédite de vrais GNF dans le backend relié),
+      # puis la retirer.
       # Secret de signature des webhooks sandbox (chaîne aléatoire longue).
       - key: SANDBOX_WEBHOOK_SECRET
         sync: false

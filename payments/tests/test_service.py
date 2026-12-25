@@ -213,6 +213,45 @@ class HealthAndAuthTests(PaymentTestCase):
         self.assertEqual(health.status_code, 200)
         storage.close()
 
+    def test_sandbox_requires_explicit_opt_in(self):
+        config = make_config(allow_sandbox=False)
+        storage = PaymentStorage(":memory:")
+        backend = FakeBackend()
+        backend.add_transaction("tx_no_sandbox", amount_gnf=50_000)
+        app = create_app(
+            config=config,
+            storage=storage,
+            provider=SandboxProvider(config),
+            backend=backend,
+            start_loop=False,
+        )
+        client = TestClient(app, raise_server_exceptions=False)
+        try:
+            status = client.get("/status", headers=AUTH)
+            self.assertEqual(status.status_code, 200, status.text)
+            payload = status.json()
+            self.assertFalse(payload["ready"])
+            self.assertFalse(payload["providerConfigured"])
+            self.assertFalse(payload["payoutConfigured"])
+            self.assertIn("PAYMENTS_ALLOW_SANDBOX", payload["providerMissing"])
+            response = client.post(
+                "/deposits",
+                headers=AUTH,
+                json={
+                    "transactionId": "tx_no_sandbox",
+                    "userId": "user_1",
+                    "amountGNF": 50_000,
+                    "phoneNumber": "620123456",
+                },
+            )
+            self.assertEqual(response.status_code, 503, response.text)
+            body = response.json()
+            self.assertEqual(body["code"], "provider_not_configured")
+            self.assertIn("PAYMENTS_ALLOW_SANDBOX", body["missing"])
+            self.assertEqual(backend.confirm_calls, [])
+        finally:
+            storage.close()
+
     def test_config_validation_lists_missing_orange_variables(self):
         config = make_config(provider="orange_money", public_url="https://payments.test")
         errors = config.validation_errors()

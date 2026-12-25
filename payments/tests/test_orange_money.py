@@ -203,6 +203,9 @@ class OrangeHelpersTests(unittest.TestCase):
         self.assertTrue(summary["providerConfigured"])
         self.assertTrue(summary["payoutConfigured"])
         self.assertTrue(config.ready)
+        self.assertEqual(
+            config.orange_notif_url, "https://payments.test/webhooks/orange_money"
+        )
         text = json.dumps(summary)
         for secret in (
             "client-id-test",
@@ -261,7 +264,7 @@ class OrangeProviderTests(unittest.TestCase):
         self.assertEqual(body["order_id"], "WL-DEP-ABC")
         self.assertEqual(body["amount"], 50_000)
         self.assertEqual(body["currency"], "GNF")
-        self.assertEqual(body["notif_url"], "https://payments.test/webhooks/orange")
+        self.assertEqual(body["notif_url"], "https://payments.test/webhooks/orange_money")
         self.assertEqual(body["return_url"], "https://payments.test/payment/return")
 
     def test_status_lookup_and_float(self):
@@ -487,6 +490,39 @@ class OrangeServiceTests(unittest.TestCase):
         self.assertTrue(status["payoutConfigured"])
         self.assertEqual(status["float"]["availableGNF"], 2_000_000)
         self.assertNotIn("client-secret-test", json.dumps(status))
+
+    def test_orange_webhook_legacy_alias_and_unknown_provider(self):
+        response = self.deposit(tx_id="tx_or_alias")
+        self.assertEqual(response.status_code, 200, response.text)
+        intent = response.json()["intent"]
+        payload = {
+            "order_id": intent["reference"],
+            "status": "SUCCESS",
+            "amount": 50_000,
+            "currency": "GNF",
+            "txnid": "or-txn-alias",
+        }
+        body = json.dumps(payload).encode("utf-8")
+        headers = {
+            "x-orange-signature": "sha256=" + hmac_signature(WEBHOOK_SECRET, body),
+            "content-type": "application/json",
+        }
+        unknown = self.client.post("/webhooks/inconnu", content=body, headers=headers)
+        self.assertEqual(unknown.status_code, 404)
+        # Alias historique `/webhooks/orange` accepté et traité comme orange_money.
+        response = self.client.post("/webhooks/orange", content=body, headers=headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["result"], "succeeded")
+        self.assertEqual(
+            self.backend.transactions["tx_or_alias"]["status"], "completed"
+        )
+        # Rejeu sur le nom canonique : dédupliqué, aucun second crédit.
+        replay = self.client.post(
+            "/webhooks/orange_money", content=body, headers=headers
+        )
+        self.assertEqual(replay.status_code, 200, replay.text)
+        self.assertTrue(replay.json()["duplicate"])
+        self.assertEqual(len(self.backend.confirm_calls), 1)
 
     def test_orange_reconcile_uses_status_endpoint(self):
         response = self.deposit(tx_id="tx_or_reconcile")
