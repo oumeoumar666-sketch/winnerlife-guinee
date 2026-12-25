@@ -7,6 +7,7 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:winnerlife/api_service.dart';
+import 'package:winnerlife/football/football_cart.dart';
 import 'package:winnerlife/football/football_logic.dart';
 import 'package:winnerlife/football/football_match_screen.dart';
 import 'package:winnerlife/football/football_screen.dart';
@@ -112,12 +113,14 @@ void main() {
     // L'écran football mémorise les résultats déjà consultés dans
     // SharedPreferences : on fournit un stockage vide en test.
     SharedPreferences.setMockInitialValues(<String, Object>{});
+    footballCouponCart.clear();
     ApiService.authToken = 'token_test';
     ApiService.userId = 'user_1';
     ApiService.displayName = 'Test';
   });
 
   tearDown(() {
+    footballCouponCart.clear();
     ApiService.authToken = null;
     ApiService.userId = null;
     ApiService.displayName = '';

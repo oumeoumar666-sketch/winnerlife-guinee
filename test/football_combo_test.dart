@@ -7,6 +7,7 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:winnerlife/api_service.dart';
+import 'package:winnerlife/football/football_cart.dart';
 import 'package:winnerlife/football/football_logic.dart';
 import 'package:winnerlife/football/football_screen.dart';
 
@@ -147,12 +148,14 @@ http.Response _json(Map<String, dynamic> body, {int status = 200}) {
 void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
+    footballCouponCart.clear();
     ApiService.authToken = 'token_test';
     ApiService.userId = 'user_1';
     ApiService.displayName = 'Test';
   });
 
   tearDown(() {
+    footballCouponCart.clear();
     ApiService.authToken = null;
     ApiService.userId = null;
     ApiService.displayName = '';

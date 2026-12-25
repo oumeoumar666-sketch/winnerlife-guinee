@@ -1,12 +1,15 @@
 import 'package:flutter/material.dart';
 
+import '../football/football_cart.dart';
 import '../theme/app_theme.dart';
 import 'competition_screen.dart';
+import 'coupon_screen.dart';
 import 'games_screen.dart';
 import 'home_screen.dart';
 import 'profile_screen.dart';
 
-/// Coque principale : barre de navigation flottante et quatre sections.
+/// Coque principale : barre de navigation flottante et cinq sections
+/// (Accueil, Compétition, Coupon, Jeux, Profil).
 class MainNavigationScreen extends StatefulWidget {
   const MainNavigationScreen({super.key});
 
@@ -26,10 +29,12 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
     return switch (index) {
       0 => HomeScreen(
         onOpenCompetitions: () => _openTab(1),
-        onOpenGames: () => _openTab(2),
+        onOpenGames: () => _openTab(3),
+        onOpenCoupon: () => _openTab(2),
       ),
       1 => const CompetitionScreen(),
-      2 => const GamesScreen(),
+      2 => const CouponScreen(),
+      3 => const GamesScreen(),
       _ => const ProfileScreen(),
     };
   }
@@ -41,6 +46,11 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
       icon: Icons.emoji_events_outlined,
       selected: Icons.emoji_events_rounded,
       label: 'Compétition',
+    ),
+    (
+      icon: Icons.receipt_long_outlined,
+      selected: Icons.receipt_long_rounded,
+      label: 'Coupon',
     ),
     (
       icon: Icons.sports_esports_outlined,
@@ -62,34 +72,42 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
       bottomNavigationBar: SafeArea(
         top: false,
         minimum: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-        child: Container(
-          height: 70,
-          decoration: BoxDecoration(
-            color: AppColors.night.withValues(alpha: 0.97),
-            borderRadius: BorderRadius.circular(26),
-            border: Border.all(color: AppColors.border),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.5),
-                blurRadius: 26,
-                offset: const Offset(0, 12),
-              ),
-            ],
-          ),
-          child: Row(
-            children: [
-              for (var i = 0; i < _destinations.length; i++)
-                Expanded(
-                  child: _NavItem(
-                    icon: _destinations[i].icon,
-                    selectedIcon: _destinations[i].selected,
-                    label: _destinations[i].label,
-                    selected: _currentIndex == i,
-                    onTap: () => _openTab(i),
+        child: ListenableBuilder(
+          listenable: footballCouponCart,
+          builder: (context, _) {
+            final couponCount = footballCouponCart.count;
+            return Container(
+              height: 70,
+              decoration: BoxDecoration(
+                color: AppColors.night.withValues(alpha: 0.97),
+                borderRadius: BorderRadius.circular(26),
+                border: Border.all(color: AppColors.border),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.5),
+                    blurRadius: 26,
+                    offset: const Offset(0, 12),
                   ),
-                ),
-            ],
-          ),
+                ],
+              ),
+              child: Row(
+                children: [
+                  for (var i = 0; i < _destinations.length; i++)
+                    Expanded(
+                      child: _NavItem(
+                        icon: _destinations[i].icon,
+                        selectedIcon: _destinations[i].selected,
+                        label: _destinations[i].label,
+                        selected: _currentIndex == i,
+                        badge: i == 2 ? couponCount : 0,
+                        badgeKey: i == 2 ? const Key('nav-coupon-badge') : null,
+                        onTap: () => _openTab(i),
+                      ),
+                    ),
+                ],
+              ),
+            );
+          },
         ),
       ),
     );
@@ -103,6 +121,8 @@ class _NavItem extends StatelessWidget {
     required this.label,
     required this.selected,
     required this.onTap,
+    this.badge = 0,
+    this.badgeKey,
   });
 
   final IconData icon;
@@ -110,6 +130,8 @@ class _NavItem extends StatelessWidget {
   final String label;
   final bool selected;
   final VoidCallback onTap;
+  final int badge;
+  final Key? badgeKey;
 
   @override
   Widget build(BuildContext context) {
@@ -123,22 +145,55 @@ class _NavItem extends StatelessWidget {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            AnimatedContainer(
-              duration: const Duration(milliseconds: 220),
-              curve: Curves.easeOut,
-              width: 40,
-              height: 30,
-              decoration: BoxDecoration(
-                color: selected
-                    ? AppColors.gold.withValues(alpha: 0.16)
-                    : Colors.transparent,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Icon(
-                selected ? selectedIcon : icon,
-                size: 22,
-                color: selected ? AppColors.gold : AppColors.muted,
-              ),
+            Stack(
+              clipBehavior: Clip.none,
+              children: [
+                AnimatedContainer(
+                  duration: const Duration(milliseconds: 220),
+                  curve: Curves.easeOut,
+                  width: 40,
+                  height: 30,
+                  decoration: BoxDecoration(
+                    color: selected
+                        ? AppColors.gold.withValues(alpha: 0.16)
+                        : Colors.transparent,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Icon(
+                    selected ? selectedIcon : icon,
+                    size: 22,
+                    color: selected ? AppColors.gold : AppColors.muted,
+                  ),
+                ),
+                if (badge > 0)
+                  Positioned(
+                    right: -7,
+                    top: -5,
+                    child: Container(
+                      key: badgeKey,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 5,
+                        vertical: 1,
+                      ),
+                      constraints: const BoxConstraints(minWidth: 17),
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: AppColors.gold,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: AppColors.night, width: 1.5),
+                      ),
+                      child: Text(
+                        badge > 9 ? '9+' : '$badge',
+                        style: const TextStyle(
+                          color: Color(0xFF21180A),
+                          fontSize: 9,
+                          fontWeight: FontWeight.w900,
+                          height: 1.15,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
             ),
             const SizedBox(height: 3),
             Text(

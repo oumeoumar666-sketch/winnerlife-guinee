@@ -471,14 +471,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ),
                     const Divider(height: 1),
                     _MenuTile(
-                      icon: Icons.leaderboard_outlined,
-                      title: 'Classement',
-                      subtitle: 'Les meilleurs joueurs',
-                      onTap: () =>
-                          Navigator.pushNamed(context, AppRoutes.leaderboard),
-                    ),
-                    const Divider(height: 1),
-                    _MenuTile(
                       icon: Icons.settings_outlined,
                       title: 'Paramètres',
                       subtitle: 'Serveur, thème et sécurité',
