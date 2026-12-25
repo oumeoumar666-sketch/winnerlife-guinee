@@ -34,10 +34,7 @@ const List<String> footballSports = [
 ];
 
 /// Filtres de sport de la liste des matchs (`all` = tous les sports).
-const List<String> footballSportFilters = [
-  'all',
-  ...footballSports,
-];
+const List<String> footballSportFilters = ['all', ...footballSports];
 
 /// Normalise le sport reçu du serveur (`football` par défaut).
 String normalizeFootballSport(dynamic value) {
@@ -937,9 +934,8 @@ List<FootballMarketSection> footballMarketSections(FootballMatch match) {
     final data = match.markets.forMarket(market);
     if (!data.enabled) continue;
     final selections = switch (market) {
-      'matchResult' => twoWayResult
-          ? const ['home', 'away']
-          : const ['home', 'draw', 'away'],
+      'matchResult' =>
+        twoWayResult ? const ['home', 'away'] : const ['home', 'draw', 'away'],
       'doubleChance' => const ['homeOrDraw', 'homeOrAway', 'drawOrAway'],
       'totals' => const ['over', 'under'],
       'handicap' => const ['home', 'away'],
@@ -956,8 +952,7 @@ List<FootballMarketSection> footballMarketSections(FootballMatch match) {
       if (odds == null) continue;
       final line = switch (market) {
         'totals' => marketLine,
-        'handicap' =>
-          selection == 'home' ? marketLine : -marketLine!,
+        'handicap' => selection == 'home' ? marketLine : -marketLine!,
         _ => null,
       };
       options.add(
@@ -1100,6 +1095,67 @@ String footballDayLabel(DateTime? startsAt, {DateTime? now}) {
   return '$capitalized ${day.day} $month';
 }
 
+/// Matchs en direct, dédupliqués par identifiant et par affiche horaire.
+List<FootballMatch> footballLiveMatches(Iterable<FootballMatch> matches) {
+  final seenIds = <String>{};
+  final seenSlots = <String>{};
+  final result = <FootballMatch>[];
+  for (final match in matches) {
+    if (!match.isLive) continue;
+    final start = match.startsAt?.toUtc().millisecondsSinceEpoch ?? 0;
+    final slot =
+        '${match.homeTeam.trim().toLowerCase()}|'
+        '${match.awayTeam.trim().toLowerCase()}|$start';
+    if (!seenIds.add(match.id)) continue;
+    if (!seenSlots.add(slot)) continue;
+    result.add(match);
+  }
+  return List<FootballMatch>.unmodifiable(result);
+}
+
+/// Matchs à venir dont le coup d'envoi tombe entre [now] et [now] + [window]
+/// (48 h par défaut), triés par heure de coup d'envoi et dédupliqués.
+///
+/// Les matchs terminés, annulés, en direct ou sans date sont ignorés.
+List<FootballMatch> footballUpcomingMatches(
+  Iterable<FootballMatch> matches, {
+  DateTime? now,
+  Duration window = const Duration(hours: 48),
+}) {
+  final moment = (now ?? DateTime.now()).toUtc();
+  final limit = moment.add(window);
+  final candidates = <FootballMatch>[];
+  for (final match in matches) {
+    if (match.isLive || match.isSettled || match.isCancelled) continue;
+    final startsAt = match.startsAt;
+    if (startsAt == null) continue;
+    final start = startsAt.toUtc();
+    if (start.isBefore(moment) || start.isAfter(limit)) continue;
+    candidates.add(match);
+  }
+  // Ordre déterministe avant déduplication : pour deux enregistrements de la
+  // même affiche horaire, l'identifiant le plus petit l'emporte.
+  candidates.sort((a, b) {
+    final byStart = a.startsAt!.toUtc().compareTo(b.startsAt!.toUtc());
+    if (byStart != 0) return byStart;
+    return a.id.compareTo(b.id);
+  });
+  final seenIds = <String>{};
+  final seenSlots = <String>{};
+  final result = <FootballMatch>[];
+  for (final match in candidates) {
+    final start = match.startsAt!.toUtc().millisecondsSinceEpoch;
+    final slot =
+        '${match.homeTeam.trim().toLowerCase()}|'
+        '${match.awayTeam.trim().toLowerCase()}|'
+        '$start';
+    if (!seenIds.add(match.id)) continue;
+    if (!seenSlots.add(slot)) continue;
+    result.add(match);
+  }
+  return List<FootballMatch>.unmodifiable(result);
+}
+
 /// Groupe de matchs partageant le même jour calendaire local.
 class FootballDayGroup {
   const FootballDayGroup({
@@ -1170,7 +1226,8 @@ List<FootballMatch> footballMatchesOnDay(
 ) {
   return matches
       .where(
-        (match) => match.startsAt != null && isSameFootballDay(match.startsAt!, day),
+        (match) =>
+            match.startsAt != null && isSameFootballDay(match.startsAt!, day),
       )
       .toList(growable: false);
 }

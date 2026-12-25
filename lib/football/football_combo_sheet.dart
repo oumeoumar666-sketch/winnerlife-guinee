@@ -5,67 +5,15 @@ import '../api_service.dart';
 import '../casino/casino_common.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
+import 'football_cart.dart';
 import 'football_logic.dart';
 import 'football_style.dart';
 
-/// Panier de sélections du coupon. Une seule sélection est gardée par match :
-/// ajouter une autre cote du même match remplace la précédente. Le panier vit
-/// le temps de la session de paris ; le serveur reste seul juge des cotes
-/// réelles, du débit et du règlement.
-class FootballComboCart extends ChangeNotifier {
-  final Map<String, FootballComboSelection> _selections =
-      <String, FootballComboSelection>{};
-
-  /// Sélections dans leur ordre d'ajout.
-  List<FootballComboSelection> get selections =>
-      List<FootballComboSelection>.unmodifiable(_selections.values);
-
-  int get count => _selections.length;
-  bool get isEmpty => _selections.isEmpty;
-  bool get isNotEmpty => _selections.isNotEmpty;
-  bool get isFull => _selections.length >= footballComboMaxLegs;
-
-  /// Cote estimée du combiné à partir des cotes affichées.
-  double get odds =>
-      footballComboOdds(_selections.values.map((selection) => selection.odds));
-
-  bool get oddsTooHigh => odds > footballMaxComboOdds;
-
-  FootballComboSelection? selectionForMatch(String matchId) =>
-      _selections[matchId];
-
-  /// Vrai si la sélection indiquée est déjà celle retenue pour ce match.
-  bool selectionMatches(String matchId, String market, String selection) {
-    final existing = _selections[matchId];
-    return existing != null &&
-        existing.market == market &&
-        existing.selection == selection;
-  }
-
-  /// Ajoute la sélection ou remplace celle déjà choisie pour ce match.
-  void add(FootballComboSelection selection) {
-    if (!_selections.containsKey(selection.matchId) && isFull) return;
-    _selections[selection.matchId] = selection;
-    notifyListeners();
-  }
-
-  void remove(String matchId) {
-    if (_selections.remove(matchId) != null) notifyListeners();
-  }
-
-  void clear() {
-    if (_selections.isEmpty) return;
-    _selections.clear();
-    notifyListeners();
-  }
-}
+export 'football_cart.dart';
 
 /// Résultat d'une session de coupon : paris simples validés et/ou combiné.
 class FootballSlipOutcome {
-  const FootballSlipOutcome({
-    this.singlesPlaced = 0,
-    this.comboPlaced = false,
-  });
+  const FootballSlipOutcome({this.singlesPlaced = 0, this.comboPlaced = false});
 
   final int singlesPlaced;
   final bool comboPlaced;
@@ -207,7 +155,8 @@ Future<FootballSlipOutcome?> showFootballComboSheet(
   );
 }
 
-class _FootballComboSheet extends StatefulWidget {
+/// Enveloppe modale du panneau de coupon.
+class _FootballComboSheet extends StatelessWidget {
   const _FootballComboSheet({
     required this.cart,
     required this.balanceGNF,
@@ -219,10 +168,75 @@ class _FootballComboSheet extends StatefulWidget {
   final ValueChanged<int>? onBalanceChanged;
 
   @override
-  State<_FootballComboSheet> createState() => _FootballComboSheetState();
+  Widget build(BuildContext context) {
+    final maxHeight = MediaQuery.of(context).size.height * 0.88;
+    return Padding(
+      padding: EdgeInsets.only(
+        bottom: MediaQuery.of(context).viewInsets.bottom,
+      ),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxHeight),
+        child: DecoratedBox(
+          decoration: const BoxDecoration(
+            color: AppColors.midnight,
+            borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+            border: Border(
+              top: BorderSide(color: AppColors.border),
+              left: BorderSide(color: AppColors.border),
+              right: BorderSide(color: AppColors.border),
+            ),
+          ),
+          child: SafeArea(
+            top: false,
+            child: FootballSlipPanel(
+              key: const Key('football-combo-sheet'),
+              cart: cart,
+              balanceGNF: balanceGNF,
+              onBalanceChanged: onBalanceChanged,
+              onOutcome: (outcome) => Navigator.of(context).pop(outcome),
+              onClose: () => Navigator.of(context).pop(),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
-class _FootballComboSheetState extends State<_FootballComboSheet> {
+/// Panneau du coupon : sélections, choix simple/combiné et validation.
+///
+/// Partagé entre la feuille modale ouverte depuis la liste des matchs et
+/// l'onglet Coupon de la navigation principale (`embedded: true`).
+class FootballSlipPanel extends StatefulWidget {
+  const FootballSlipPanel({
+    super.key,
+    required this.cart,
+    this.balanceGNF,
+    this.onBalanceChanged,
+    this.onOutcome,
+    this.onClose,
+    this.embedded = false,
+  });
+
+  final FootballComboCart cart;
+  final int? balanceGNF;
+  final ValueChanged<int>? onBalanceChanged;
+
+  /// Appelé quand un combiné est validé ou que le dernier pari simple du
+  /// coupon vient d'être enregistré.
+  final ValueChanged<FootballSlipOutcome>? onOutcome;
+
+  /// Appelé à la fermeture sans validation (feuille modale uniquement).
+  final VoidCallback? onClose;
+
+  /// Vrai quand le panneau est intégré dans l'onglet Coupon (pas de feuille).
+  final bool embedded;
+
+  @override
+  State<FootballSlipPanel> createState() => _FootballSlipPanelState();
+}
+
+class _FootballSlipPanelState extends State<FootballSlipPanel> {
   final CasinoIdempotencyGuard _comboGuard = CasinoIdempotencyGuard();
   final Map<String, CasinoIdempotencyGuard> _singleGuards = {};
 
@@ -244,6 +258,15 @@ class _FootballComboSheetState extends State<_FootballComboSheet> {
     _mode = _cart.count >= footballComboMinLegs ? 'combo' : 'single';
   }
 
+  @override
+  void didUpdateWidget(covariant FootballSlipPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final next = widget.balanceGNF;
+    if (next != null && next != oldWidget.balanceGNF) {
+      _balance = next;
+    }
+  }
+
   void _showMessage(String message) {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
@@ -251,10 +274,13 @@ class _FootballComboSheetState extends State<_FootballComboSheet> {
   }
 
   void _close() {
-    final outcome = _singlesPlaced > 0
-        ? FootballSlipOutcome(singlesPlaced: _singlesPlaced)
-        : null;
-    Navigator.of(context).pop(outcome);
+    if (_singlesPlaced > 0) {
+      widget.onOutcome?.call(
+        FootballSlipOutcome(singlesPlaced: _singlesPlaced),
+      );
+    } else {
+      widget.onClose?.call();
+    }
   }
 
   void _setBalance(int value) {
@@ -344,9 +370,17 @@ class _FootballComboSheetState extends State<_FootballComboSheet> {
     HapticFeedback.mediumImpact();
     final newBalance = response['newBalanceGNF'];
     if (newBalance is num) _setBalance(newBalance.toInt());
-    Navigator.of(context).pop(
-      FootballSlipOutcome(singlesPlaced: _singlesPlaced, comboPlaced: true),
+    final outcome = FootballSlipOutcome(
+      singlesPlaced: _singlesPlaced,
+      comboPlaced: true,
     );
+    // En onglet intégré, le panneau reste affiché après validation : on repart
+    // d'un mode simple vierge pour le prochain coupon.
+    if (widget.embedded) {
+      _singlesPlaced = 0;
+      if (mounted) setState(() => _mode = 'single');
+    }
+    widget.onOutcome?.call(outcome);
   }
 
   Future<void> _placeSingle(FootballComboSelection leg, int amount) async {
@@ -406,9 +440,10 @@ class _FootballComboSheetState extends State<_FootballComboSheet> {
     if (!mounted) return;
     setState(() => _placingSingleId = null);
     if (_cart.isEmpty) {
-      Navigator.of(context).pop(
-        FootballSlipOutcome(singlesPlaced: _singlesPlaced),
-      );
+      final outcome = FootballSlipOutcome(singlesPlaced: _singlesPlaced);
+      // En onglet intégré, le prochain pari simple repart d'un compteur à zéro.
+      if (widget.embedded) _singlesPlaced = 0;
+      widget.onOutcome?.call(outcome);
       return;
     }
     _showMessage(
@@ -418,170 +453,173 @@ class _FootballComboSheetState extends State<_FootballComboSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final maxHeight = MediaQuery.of(context).size.height * 0.88;
-    return Padding(
-      padding: EdgeInsets.only(
-        bottom: MediaQuery.of(context).viewInsets.bottom,
-      ),
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: maxHeight),
-        child: DecoratedBox(
-          decoration: const BoxDecoration(
-            color: AppColors.midnight,
-            borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-            border: Border(
-              top: BorderSide(color: AppColors.border),
-              left: BorderSide(color: AppColors.border),
-              right: BorderSide(color: AppColors.border),
-            ),
-          ),
-          child: SafeArea(
-            top: false,
-            child: ListenableBuilder(
-              listenable: _cart,
-              builder: (context, _) {
-                final legs = _cart.selections;
-                final comboMode = _mode == 'combo';
-                final title = comboMode ? 'Mon combiné' : 'Mon coupon';
-                final subtitle = legs.isEmpty
-                    ? 'Aucune sélection'
-                    : comboMode
-                    ? '${legs.length} sélection'
-                          '${legs.length > 1 ? 's' : ''} · une seule mise'
-                    : '${legs.length} sélection'
-                          '${legs.length > 1 ? 's' : ''} · une mise par pari';
-                return Column(
-                  key: const Key('football-combo-sheet'),
-                  mainAxisSize: MainAxisSize.min,
+    return ListenableBuilder(
+      listenable: _cart,
+      builder: (context, _) {
+        final legs = _cart.selections;
+        final comboMode = _mode == 'combo';
+        final embedded = widget.embedded;
+        final title = comboMode ? 'Mon combiné' : 'Mon coupon';
+        final subtitle = legs.isEmpty
+            ? 'Aucune sélection'
+            : comboMode
+            ? '${legs.length} sélection'
+                  '${legs.length > 1 ? 's' : ''} · une seule mise'
+            : '${legs.length} sélection'
+                  '${legs.length > 1 ? 's' : ''} · une mise par pari';
+        final header = Padding(
+          padding: embedded
+              ? const EdgeInsets.only(bottom: 4)
+              : const EdgeInsets.fromLTRB(18, 12, 8, 4),
+          child: Row(
+            children: [
+              Icon(
+                comboMode
+                    ? Icons.playlist_add_check_circle_rounded
+                    : Icons.receipt_long_rounded,
+                color: AppColors.gold,
+                size: 24,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const SizedBox(height: 10),
-                    Container(
-                      width: 44,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: AppColors.border,
-                        borderRadius: BorderRadius.circular(4),
+                    Text(
+                      title,
+                      style: const TextStyle(
+                        color: AppColors.cream,
+                        fontSize: 18,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: -0.3,
                       ),
                     ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(18, 12, 8, 4),
-                      child: Row(
-                        children: [
-                          Icon(
-                            comboMode
-                                ? Icons.playlist_add_check_circle_rounded
-                                : Icons.receipt_long_rounded,
-                            color: AppColors.gold,
-                            size: 24,
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  title,
-                                  style: const TextStyle(
-                                    color: AppColors.cream,
-                                    fontSize: 18,
-                                    fontWeight: FontWeight.w900,
-                                    letterSpacing: -0.3,
-                                  ),
-                                ),
-                                Text(
-                                  subtitle,
-                                  style: const TextStyle(
-                                    color: AppColors.muted,
-                                    fontSize: 11.5,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          IconButton(
-                            key: const Key('football-combo-close'),
-                            tooltip: 'Fermer',
-                            onPressed: _busy ? null : _close,
-                            icon: const Icon(
-                              Icons.close_rounded,
-                              color: AppColors.muted,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    _modeSelector(),
-                    Flexible(
-                      child: ListView(
-                        shrinkWrap: true,
-                        padding: const EdgeInsets.fromLTRB(18, 8, 18, 18),
-                        children: [
-                          if (legs.isEmpty)
-                            const _EmptyCombo()
-                          else if (comboMode) ...[
-                            for (final leg in legs)
-                              Padding(
-                                padding: const EdgeInsets.only(bottom: 8),
-                                child: _ComboLegCard(
-                                  leg: leg,
-                                  enabled: !_busy,
-                                  onRemove: () => _cart.remove(leg.matchId),
-                                ),
-                              ),
-                            ..._comboPanel(legs),
-                          ] else ...[
-                            Padding(
-                              padding: const EdgeInsets.only(bottom: 10),
-                              child: Text(
-                                _balance == null
-                                    ? 'Choisissez une mise pour chaque pari simple.'
-                                    : 'Solde disponible : ${formatGnf(_balance)} · une mise par pari simple.',
-                                style: const TextStyle(
-                                  color: AppColors.muted,
-                                  fontSize: 11.5,
-                                ),
-                              ),
-                            ),
-                            for (final leg in legs)
-                              Padding(
-                                padding: const EdgeInsets.only(bottom: 10),
-                                child: _SingleCouponCard(
-                                  leg: leg,
-                                  balanceGNF: _balance,
-                                  enabled: !_busy,
-                                  placing: _placingSingleId == leg.matchId,
-                                  onRemove: () => _cart.remove(leg.matchId),
-                                  onPlace: (amount) => _placeSingle(leg, amount),
-                                ),
-                              ),
-                            const Text(
-                              'Chaque sélection est validée séparément comme '
-                              'pari simple. Le serveur fige la cote et débite '
-                              'la mise au moment de la validation ; le gain '
-                              'est crédité au règlement du match.',
-                              style: TextStyle(
-                                color: AppColors.muted,
-                                fontSize: 11,
-                                height: 1.4,
-                              ),
-                            ),
-                          ],
-                        ],
+                    Text(
+                      subtitle,
+                      style: const TextStyle(
+                        color: AppColors.muted,
+                        fontSize: 11.5,
                       ),
                     ),
                   ],
-                );
-              },
-            ),
+                ),
+              ),
+              if (widget.onClose != null)
+                IconButton(
+                  key: const Key('football-combo-close'),
+                  tooltip: 'Fermer',
+                  onPressed: _busy ? null : _close,
+                  icon: const Icon(Icons.close_rounded, color: AppColors.muted),
+                )
+              else if (embedded && legs.isNotEmpty)
+                Tooltip(
+                  message: 'Vider le coupon',
+                  child: TextButton.icon(
+                    key: const Key('football-coupon-clear'),
+                    onPressed: _busy ? null : _cart.clear,
+                    icon: const Icon(Icons.delete_sweep_outlined, size: 17),
+                    label: const Text('Vider'),
+                    style: TextButton.styleFrom(
+                      foregroundColor: AppColors.muted,
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  ),
+                ),
+            ],
           ),
-        ),
-      ),
+        );
+        final content = <Widget>[
+          if (legs.isEmpty)
+            const _EmptyCombo()
+          else if (comboMode) ...[
+            for (final leg in legs)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: _ComboLegCard(
+                  leg: leg,
+                  enabled: !_busy,
+                  onRemove: () => _cart.remove(leg.matchId),
+                ),
+              ),
+            ..._comboPanel(legs),
+          ] else ...[
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Text(
+                _balance == null
+                    ? 'Choisissez une mise pour chaque pari simple.'
+                    : 'Solde disponible : ${formatGnf(_balance)} · une mise par pari simple.',
+                style: const TextStyle(color: AppColors.muted, fontSize: 11.5),
+              ),
+            ),
+            for (final leg in legs)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: _SingleCouponCard(
+                  leg: leg,
+                  balanceGNF: _balance,
+                  enabled: !_busy,
+                  placing: _placingSingleId == leg.matchId,
+                  onRemove: () => _cart.remove(leg.matchId),
+                  onPlace: (amount) => _placeSingle(leg, amount),
+                ),
+              ),
+            const Text(
+              'Chaque sélection est validée séparément comme '
+              'pari simple. Le serveur fige la cote et débite '
+              'la mise au moment de la validation ; le gain '
+              'est crédité au règlement du match.',
+              style: TextStyle(
+                color: AppColors.muted,
+                fontSize: 11,
+                height: 1.4,
+              ),
+            ),
+          ],
+        ];
+        if (embedded) {
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              header,
+              _modeSelector(),
+              const SizedBox(height: 8),
+              ...content,
+            ],
+          );
+        }
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: 10),
+            Container(
+              width: 44,
+              height: 4,
+              decoration: BoxDecoration(
+                color: AppColors.border,
+                borderRadius: BorderRadius.circular(4),
+              ),
+            ),
+            header,
+            _modeSelector(),
+            Flexible(
+              child: ListView(
+                shrinkWrap: true,
+                padding: const EdgeInsets.fromLTRB(18, 8, 18, 18),
+                children: content,
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 
   Widget _modeSelector() {
+    final horizontal = widget.embedded ? 0.0 : 18.0;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(18, 6, 18, 6),
+      padding: EdgeInsets.fromLTRB(horizontal, 6, horizontal, 6),
       child: Container(
         padding: const EdgeInsets.all(4),
         decoration: BoxDecoration(
@@ -597,9 +635,7 @@ class _FootballComboSheetState extends State<_FootballComboSheet> {
                 label: 'Simple',
                 icon: Icons.receipt_long_rounded,
                 selected: _mode == 'single',
-                onTap: _busy
-                    ? null
-                    : () => setState(() => _mode = 'single'),
+                onTap: _busy ? null : () => setState(() => _mode = 'single'),
               ),
             ),
             const SizedBox(width: 4),
@@ -609,9 +645,7 @@ class _FootballComboSheetState extends State<_FootballComboSheet> {
                 label: 'Combiné',
                 icon: Icons.playlist_add_check_rounded,
                 selected: _mode == 'combo',
-                onTap: _busy
-                    ? null
-                    : () => setState(() => _mode = 'combo'),
+                onTap: _busy ? null : () => setState(() => _mode = 'combo'),
               ),
             ),
           ],
@@ -1001,19 +1035,16 @@ class _SingleCouponCardState extends State<_SingleCouponCard> {
     final valid = isValidFootballStake(_amount);
     final balance = widget.balanceGNF;
     final insufficient = balance != null && _amount > balance;
-    final potential = valid
-        ? footballPotentialPayoutGNF(_amount, leg.odds)
-        : 0;
-    final canSubmit = valid && !insufficient && widget.enabled && !widget.placing;
+    final potential = valid ? footballPotentialPayoutGNF(_amount, leg.odds) : 0;
+    final canSubmit =
+        valid && !insufficient && widget.enabled && !widget.placing;
     return Container(
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
       decoration: BoxDecoration(
         color: AppColors.surface,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
-          color: widget.placing
-              ? AppColors.gold
-              : AppColors.border,
+          color: widget.placing ? AppColors.gold : AppColors.border,
         ),
       ),
       child: Column(

@@ -65,8 +65,9 @@ class _FootballScreenState extends State<FootballScreen>
   DateTime? _lastUpdated;
   String? _openingBetId;
 
-  /// Panier de sélections du combiné en cours, partagé avec les fiches match.
-  final FootballComboCart _cart = FootballComboCart();
+  /// Panier de sélections du coupon partagé avec l'accueil, l'onglet Coupon
+  /// et les fiches match : une sélection ajoutée ici se retrouve partout.
+  final FootballComboCart _cart = footballCouponCart;
 
   @override
   void initState() {
@@ -90,7 +91,7 @@ class _FootballScreenState extends State<FootballScreen>
   @override
   void dispose() {
     _autoRefresh?.cancel();
-    _cart.dispose();
+    // Le panier est partagé par toute la session : il appartient à l'app.
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -281,8 +282,7 @@ class _FootballScreenState extends State<FootballScreen>
     HapticFeedback.lightImpact();
     final String message;
     if (outcome.comboPlaced && outcome.singlesPlaced == 0) {
-      message =
-          'Combiné enregistré. Retrouvez-le dans l’onglet « Mes paris ».';
+      message = 'Combiné enregistré. Retrouvez-le dans l’onglet « Mes paris ».';
     } else if (outcome.comboPlaced) {
       message =
           'Combiné et ${outcome.singlesPlaced} pari'
@@ -376,8 +376,7 @@ class _FootballScreenState extends State<FootballScreen>
       final today = DateTime.now();
       visible = visible.where(
         (match) =>
-            match.startsAt != null &&
-            isSameFootballDay(match.startsAt!, today),
+            match.startsAt != null && isSameFootballDay(match.startsAt!, today),
       );
     }
     return visible.toList(growable: false);
@@ -1065,8 +1064,7 @@ class _QuickOddTile extends StatelessWidget {
     return Semantics(
       button: true,
       selected: selected,
-      label:
-          '${option.label} · cote ${formatFootballOdds(option.odds)}',
+      label: '${option.label} · cote ${formatFootballOdds(option.odds)}',
       child: Material(
         color: selected
             ? AppColors.gold.withValues(alpha: 0.16)
@@ -1152,8 +1150,9 @@ class _FootballMatchCard extends StatelessWidget {
     final open = match.isBettingOpenAt(DateTime.now());
     final accent = footballMatchStatusColor(match);
     final score = match.displayScore;
-    final List<({String code, FootballSelectionOption option})> quickOdds =
-        open ? footballQuick1x2(match) : const [];
+    final List<({String code, FootballSelectionOption option})> quickOdds = open
+        ? footballQuick1x2(match)
+        : const [];
     return Material(
       color: AppColors.surface,
       borderRadius: BorderRadius.circular(20),

@@ -3,7 +3,8 @@ import 'package:flutter/material.dart';
 import '../api_service.dart';
 import '../theme/app_theme.dart';
 
-/// Classement général des joueurs : victoire = 3 points, nulle = 1 point.
+/// Classement des joueurs d'échecs : victoire = 3 points, nulle = 1 point.
+/// Consultable depuis le salon du jeu Échecs.
 class LeaderboardScreen extends StatefulWidget {
   const LeaderboardScreen({super.key});
 
@@ -44,7 +45,7 @@ class _LeaderboardScreenState extends State<LeaderboardScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Classement'),
+        title: const Text('Classement des échecs'),
         actions: [
           IconButton(
             tooltip: 'Actualiser',

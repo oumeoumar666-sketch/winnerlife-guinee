@@ -1,6 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../api_service.dart';
+import '../football/football_combo_sheet.dart';
+import '../football/football_logic.dart';
+import '../football/football_match_screen.dart';
+import '../football/football_style.dart';
 import '../models/public_app_config.dart';
 import '../routes.dart';
 import '../theme/app_theme.dart';
@@ -8,14 +13,16 @@ import '../utils/formatters.dart';
 import '../widgets/game_art.dart';
 import '../widgets/game_hero_card.dart';
 
-/// Accueil « Nuit d'Or » : solde réel, annonce de l'administration, univers de
-/// jeu et raccourcis. Les réglages publics (`/settings/public`) pilotent la
-/// maintenance, le bandeau d'annonce et les jeux masqués.
+/// Accueil « Nuit d'Or » : solde réel, matchs en direct et à venir, annonce de
+/// l'administration, univers de jeu et raccourcis. Les réglages publics
+/// (`/settings/public`) pilotent la maintenance, le bandeau d'annonce et les
+/// jeux masqués.
 class HomeScreen extends StatefulWidget {
   const HomeScreen({
     super.key,
     required this.onOpenCompetitions,
     required this.onOpenGames,
+    this.onOpenCoupon,
   });
 
   /// Ouvre l'onglet Compétition de la coque principale.
@@ -23,6 +30,10 @@ class HomeScreen extends StatefulWidget {
 
   /// Ouvre l'onglet Jeux de la coque principale.
   final VoidCallback onOpenGames;
+
+  /// Ouvre l'onglet Coupon de la coque principale. Sans rappel (écran utilisé
+  /// seul), le coupon s'ouvre dans la feuille modale habituelle.
+  final VoidCallback? onOpenCoupon;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -33,6 +44,11 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _loading = true;
   String? _error;
   PublicAppConfig _config = const PublicAppConfig();
+  List<FootballMatch> _liveMatches = const [];
+  List<FootballMatch> _upcomingMatches = const [];
+  bool _loadingMatches = false;
+  bool _matchesLoaded = false;
+  String? _matchesError;
 
   @override
   void initState() {
@@ -42,6 +58,50 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _loadAll() async {
     await Future.wait([_loadBalance(), _loadConfig()]);
+    if (!mounted) return;
+    if (_config.maintenanceEnabled) return;
+    if (_config.isGameEnabled('football')) {
+      await _loadMatches();
+    } else if (_matchesLoaded || _matchesError != null) {
+      setState(() {
+        _liveMatches = const [];
+        _upcomingMatches = const [];
+        _matchesLoaded = false;
+        _matchesError = null;
+      });
+    }
+  }
+
+  Future<void> _loadMatches() async {
+    if (_loadingMatches) return;
+    setState(() {
+      _loadingMatches = true;
+      _matchesError = null;
+    });
+    final responses = await Future.wait([
+      ApiService.fetchFootballMatches(status: 'live', limit: 100),
+      ApiService.fetchFootballMatches(status: 'upcoming', limit: 100),
+    ]);
+    if (!mounted) return;
+    final liveResponse = responses[0];
+    final upcomingResponse = responses[1];
+    final liveOk = liveResponse['success'] == true;
+    final upcomingOk = upcomingResponse['success'] == true;
+    final live = liveOk
+        ? footballLiveMatches(footballMatchesFromResponse(liveResponse))
+        : const <FootballMatch>[];
+    final upcoming = upcomingOk
+        ? footballUpcomingMatches(footballMatchesFromResponse(upcomingResponse))
+        : const <FootballMatch>[];
+    setState(() {
+      _loadingMatches = false;
+      _matchesLoaded = true;
+      if (liveOk) _liveMatches = live;
+      if (upcomingOk) _upcomingMatches = upcoming;
+      _matchesError = !liveOk && !upcomingOk
+          ? '${upcomingResponse['error'] ?? liveResponse['error'] ?? 'Matchs indisponibles pour le moment.'}'
+          : null;
+    });
   }
 
   Future<void> _loadBalance() async {
@@ -120,6 +180,250 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  void _showMessage(String message, {SnackBarAction? action}) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message), action: action));
+  }
+
+  /// Ajoute, remplace ou retire la sélection 1X2 touchée sur une carte match.
+  void _toggleHomeOdd(FootballMatch match, FootballSelectionOption option) {
+    if (!match.isBettingOpenAt(DateTime.now())) {
+      _showMessage('Les paris sont fermés pour ce match.');
+      return;
+    }
+    final cart = footballCouponCart;
+    final existing = cart.selectionForMatch(match.id);
+    final same =
+        existing != null &&
+        existing.market == option.market &&
+        existing.selection == option.selection;
+    if (same) {
+      cart.remove(match.id);
+      HapticFeedback.selectionClick();
+      _showMessage('${option.label} retiré du coupon.');
+      return;
+    }
+    if (existing == null && cart.isFull) {
+      _showMessage(
+        'Le coupon accepte $footballComboMaxLegs sélections maximum.',
+      );
+      return;
+    }
+    cart.add(FootballComboSelection.fromMatch(match, option));
+    HapticFeedback.selectionClick();
+    final replaced = existing != null;
+    _showMessage(
+      replaced
+          ? 'Sélection remplacée dans le coupon : ${option.label}.'
+          : 'Ajouté au coupon : ${option.label} · cote '
+                '${formatFootballOdds(option.odds)}.',
+      action: SnackBarAction(label: 'Coupon', onPressed: _openCoupon),
+    );
+  }
+
+  /// Ouvre le coupon : onglet dédié quand la coque principale le fournit,
+  /// sinon feuille modale habituelle.
+  Future<void> _openCoupon() async {
+    final handler = widget.onOpenCoupon;
+    if (handler != null) {
+      handler();
+      return;
+    }
+    final cart = footballCouponCart;
+    if (cart.isEmpty) return;
+    final outcome = await showFootballComboSheet(
+      context,
+      cart: cart,
+      balanceGNF: _balance,
+      onBalanceChanged: (value) {
+        if (mounted) setState(() => _balance = value);
+      },
+    );
+    if (!mounted) return;
+    if (outcome != null && outcome.comboPlaced) cart.clear();
+    if (outcome != null && !outcome.isEmpty) await _loadBalance();
+  }
+
+  Future<void> _openHomeMatch(FootballMatch match) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) =>
+            FootballMatchScreen(match: match, cart: footballCouponCart),
+      ),
+    );
+    if (!mounted) return;
+    await _loadBalance();
+    if (mounted && _config.isGameEnabled('football')) {
+      await _loadMatches();
+    }
+  }
+
+  /// Section « Matchs en direct & à venir » : direct et coups d'envoi dans les
+  /// 48 prochaines heures, avec ajout direct au coupon partagé.
+  Widget _buildMatchesSection() {
+    return ListenableBuilder(
+      listenable: footballCouponCart,
+      builder: (context, _) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Expanded(
+                  child: _SectionTitle(
+                    title: 'Matchs en direct & à venir',
+                    subtitle:
+                        'Direct et coups d’envoi dans les 48 prochaines heures',
+                  ),
+                ),
+                IconButton(
+                  key: const Key('home-matches-refresh'),
+                  tooltip: 'Actualiser les matchs',
+                  onPressed: _loadingMatches ? null : _loadMatches,
+                  icon: _loadingMatches
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(
+                          Icons.refresh_rounded,
+                          color: AppColors.muted,
+                          size: 20,
+                        ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            if (footballCouponCart.isNotEmpty) ...[
+              FootballComboCartBar(
+                cart: footballCouponCart,
+                onOpen: _openCoupon,
+              ),
+              const SizedBox(height: 10),
+            ],
+            ..._matchStates(),
+          ],
+        );
+      },
+    );
+  }
+
+  List<Widget> _matchStates() {
+    if (!_matchesLoaded ||
+        (_loadingMatches && _liveMatches.isEmpty && _upcomingMatches.isEmpty)) {
+      return const [
+        _MatchesNoticeCard(
+          key: Key('home-matches-loading'),
+          icon: Icons.sports_soccer_rounded,
+          title: 'Chargement des matchs…',
+        ),
+      ];
+    }
+    if (_matchesError != null &&
+        _liveMatches.isEmpty &&
+        _upcomingMatches.isEmpty) {
+      return [
+        _MatchesNoticeCard(
+          key: const Key('home-matches-error'),
+          icon: Icons.cloud_off_rounded,
+          title: 'Matchs indisponibles pour le moment',
+          message: _matchesError!,
+          actionLabel: 'Réessayer',
+          onAction: _loadMatches,
+        ),
+      ];
+    }
+    if (_liveMatches.isEmpty && _upcomingMatches.isEmpty) {
+      return [
+        _MatchesNoticeCard(
+          key: const Key('home-matches-empty'),
+          icon: Icons.sports_soccer_rounded,
+          title: 'Aucun match en direct ni dans les 48 prochaines heures',
+          message: 'Revenez plus tard ou consultez toutes les compétitions.',
+          actionLabel: 'Voir les compétitions',
+          onAction: widget.onOpenCompetitions,
+        ),
+      ];
+    }
+    final live = _liveMatches.take(5).toList(growable: false);
+    final upcoming = _upcomingMatches.take(6).toList(growable: false);
+    final groups = footballGroupMatchesByDay(upcoming);
+    return [
+      if (live.isNotEmpty) ...[
+        _HomeMatchGroupHeader(
+          label: 'En direct',
+          count: _liveMatches.length,
+          color: AppColors.green,
+          live: true,
+        ),
+        const SizedBox(height: 8),
+        for (final match in live) ...[
+          _HomeMatchCard(
+            key: Key('home-live-match-${match.id}'),
+            match: match,
+            cart: footballCouponCart,
+            onTap: () => _openHomeMatch(match),
+            onPickOdd: (option) => _toggleHomeOdd(match, option),
+          ),
+          const SizedBox(height: 10),
+        ],
+        const SizedBox(height: 4),
+      ],
+      if (groups.isNotEmpty) ...[
+        _HomeMatchGroupHeader(
+          label: 'À venir · 48 h',
+          count: _upcomingMatches.length,
+          color: AppColors.gold,
+        ),
+        const SizedBox(height: 8),
+        for (final group in groups) ...[
+          Padding(
+            padding: const EdgeInsets.only(top: 2, bottom: 6),
+            child: Row(
+              children: [
+                Text(
+                  group.label,
+                  style: const TextStyle(
+                    color: AppColors.cream,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.2,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Divider(color: AppColors.border, height: 1),
+                ),
+              ],
+            ),
+          ),
+          for (final match in group.matches) ...[
+            _HomeMatchCard(
+              key: Key('home-upcoming-match-${match.id}'),
+              match: match,
+              cart: footballCouponCart,
+              onTap: () => _openHomeMatch(match),
+              onPickOdd: (option) => _toggleHomeOdd(match, option),
+            ),
+            const SizedBox(height: 10),
+          ],
+        ],
+        Align(
+          alignment: Alignment.centerRight,
+          child: TextButton.icon(
+            key: const Key('home-matches-see-all'),
+            onPressed: _openFootball,
+            icon: const Icon(Icons.arrow_forward_rounded, size: 16),
+            label: const Text('Tous les matchs'),
+          ),
+        ),
+      ],
+    ];
+  }
+
   List<Widget> _buildMaintenanceChildren(String name) {
     final config = _config;
     return [
@@ -164,6 +468,10 @@ class _HomeScreenState extends State<HomeScreen> {
         onWithdraw: () => _openWallet(1),
         onRefresh: _loadBalance,
       ),
+      if (footballEnabled) ...[
+        const SizedBox(height: 26),
+        _buildMatchesSection(),
+      ],
       const SizedBox(height: 26),
       const _SectionTitle(
         title: 'Accès rapides',
@@ -183,15 +491,16 @@ class _HomeScreenState extends State<HomeScreen> {
               label: 'Compétitions',
               onTap: widget.onOpenCompetitions,
             ),
+          if (footballEnabled)
+            _QuickAction(
+              icon: Icons.playlist_add_check_rounded,
+              label: 'Mon coupon',
+              onTap: _openCoupon,
+            ),
           _QuickAction(
             icon: Icons.history_rounded,
             label: 'Historique',
             onTap: () => Navigator.pushNamed(context, AppRoutes.history),
-          ),
-          _QuickAction(
-            icon: Icons.leaderboard_outlined,
-            label: 'Classement',
-            onTap: () => Navigator.pushNamed(context, AppRoutes.leaderboard),
           ),
         ],
       ),
@@ -1118,6 +1427,519 @@ class _TrustBanner extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// État chargement / vide / erreur de la section matchs de l'accueil.
+class _MatchesNoticeCard extends StatelessWidget {
+  const _MatchesNoticeCard({
+    super.key,
+    required this.icon,
+    required this.title,
+    this.message,
+    this.actionLabel,
+    this.onAction,
+  });
+
+  final IconData icon;
+  final String title;
+  final String? message;
+  final String? actionLabel;
+  final VoidCallback? onAction;
+
+  @override
+  Widget build(BuildContext context) {
+    final detail = message;
+    final label = actionLabel;
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(
+                  color: AppColors.gold.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                alignment: Alignment.center,
+                child: Icon(icon, color: AppColors.gold, size: 19),
+              ),
+              const SizedBox(width: 11),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: const TextStyle(
+                        color: AppColors.cream,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w800,
+                        height: 1.3,
+                      ),
+                    ),
+                    if (detail != null && detail.trim().isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        detail,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: AppColors.muted,
+                          fontSize: 11,
+                          height: 1.3,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+          if (label != null && onAction != null) ...[
+            const SizedBox(height: 2),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
+                onPressed: onAction,
+                style: TextButton.styleFrom(
+                  foregroundColor: AppColors.gold,
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                ),
+                child: Text(label),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _HomeMatchGroupHeader extends StatelessWidget {
+  const _HomeMatchGroupHeader({
+    required this.label,
+    required this.count,
+    required this.color,
+    this.live = false,
+  });
+
+  final String label;
+  final int count;
+  final Color color;
+  final bool live;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Container(
+          width: 8,
+          height: 8,
+          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+        ),
+        const SizedBox(width: 6),
+        Text(
+          label,
+          style: TextStyle(
+            color: color,
+            fontSize: 12.5,
+            fontWeight: FontWeight.w900,
+            letterSpacing: 0.2,
+          ),
+        ),
+        const SizedBox(width: 6),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+          decoration: BoxDecoration(
+            color: color.withValues(alpha: 0.14),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Text(
+            '$count',
+            style: TextStyle(
+              color: color,
+              fontSize: 10.5,
+              fontWeight: FontWeight.w900,
+            ),
+          ),
+        ),
+        if (live) ...[
+          const SizedBox(width: 6),
+          const Text(
+            'En cours',
+            style: TextStyle(color: AppColors.muted, fontSize: 10.5),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _HomeStatusPill extends StatelessWidget {
+  const _HomeStatusPill({required this.label, required this.color});
+
+  final String label;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: color.withValues(alpha: 0.35)),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          color: color,
+          fontSize: 10,
+          fontWeight: FontWeight.w800,
+        ),
+      ),
+    );
+  }
+}
+
+class _HomeOddTile extends StatelessWidget {
+  const _HomeOddTile({
+    super.key,
+    required this.code,
+    required this.option,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String code;
+  final FootballSelectionOption option;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: '${option.label} · cote ${formatFootballOdds(option.odds)}',
+      child: Material(
+        color: selected
+            ? AppColors.gold.withValues(alpha: 0.16)
+            : AppColors.surfaceHigh,
+        borderRadius: BorderRadius.circular(12),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 8),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: selected ? AppColors.gold : AppColors.border,
+                width: selected ? 1.4 : 1,
+              ),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Text(
+                  code,
+                  style: TextStyle(
+                    color: selected ? AppColors.gold : AppColors.muted,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+                const SizedBox(width: 5),
+                Flexible(
+                  child: Text(
+                    formatFootballOdds(option.odds),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: AppColors.cream,
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Carte match compacte de l'accueil : statut, score ou VS, équipes avec
+/// logos, horaire / compte à rebours et cotes 1X2 rapides quand les paris
+/// sont ouverts.
+class _HomeMatchCard extends StatelessWidget {
+  const _HomeMatchCard({
+    super.key,
+    required this.match,
+    required this.cart,
+    required this.onTap,
+    required this.onPickOdd,
+  });
+
+  final FootballMatch match;
+  final FootballComboCart cart;
+  final VoidCallback onTap;
+  final ValueChanged<FootballSelectionOption> onPickOdd;
+
+  String get _scheduleLine {
+    final date = formatDateTime(match.startsAt?.toIso8601String());
+    if (match.isLive) {
+      return [
+        footballLiveLabel(match.live),
+        if (date.isNotEmpty) date,
+      ].join(' · ');
+    }
+    final countdown = footballCountdownLabel(match.startsAt);
+    return [
+      if (date.isNotEmpty) date else 'Date à confirmer',
+      if (countdown.isNotEmpty) countdown,
+    ].join(' · ');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final open = match.isBettingOpenAt(DateTime.now());
+    final accent = footballMatchStatusColor(match);
+    final score = match.displayScore;
+    final List<({String code, FootballSelectionOption option})> quickOdds = open
+        ? footballQuick1x2(match)
+        : const [];
+    final competition = match.competition?.trim();
+    return Material(
+      color: AppColors.surface,
+      borderRadius: BorderRadius.circular(18),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(18),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: open
+                  ? AppColors.gold.withValues(alpha: 0.36)
+                  : AppColors.border,
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  if (match.sport != 'football') ...[
+                    Icon(
+                      footballSportIcon(match.sport),
+                      size: 13,
+                      color: AppColors.gold,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      match.sportLabel,
+                      style: const TextStyle(
+                        color: AppColors.gold,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                  Expanded(
+                    child: Text(
+                      competition == null || competition.isEmpty
+                          ? 'Match'
+                          : competition,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: AppColors.muted,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.4,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  _HomeStatusPill(
+                    label: footballMatchStatusLabel(match),
+                    color: accent,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            match.homeTeam,
+                            textAlign: TextAlign.end,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: AppColors.cream,
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w800,
+                              height: 1.2,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 7),
+                        FootballTeamLogo(
+                          key: Key('home-match-home-logo-${match.id}'),
+                          url: match.homeTeamLogo,
+                          sport: match.sport,
+                          size: 26,
+                        ),
+                      ],
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppColors.surfaceHigh,
+                        borderRadius: BorderRadius.circular(9),
+                        border: Border.all(color: AppColors.border),
+                      ),
+                      child: Text(
+                        score == null
+                            ? 'VS'
+                            : '${score.homeGoals} – ${score.awayGoals}',
+                        style: TextStyle(
+                          color: score == null
+                              ? AppColors.muted
+                              : AppColors.cream,
+                          fontSize: score == null ? 10.5 : 14,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: score == null ? 1 : 0,
+                        ),
+                      ),
+                    ),
+                  ),
+                  Expanded(
+                    child: Row(
+                      children: [
+                        FootballTeamLogo(
+                          key: Key('home-match-away-logo-${match.id}'),
+                          url: match.awayTeamLogo,
+                          sport: match.sport,
+                          size: 26,
+                        ),
+                        const SizedBox(width: 7),
+                        Flexible(
+                          child: Text(
+                            match.awayTeam,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: AppColors.cream,
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w800,
+                              height: 1.2,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 9),
+              Row(
+                children: [
+                  const Icon(
+                    Icons.schedule_rounded,
+                    size: 13,
+                    color: AppColors.muted,
+                  ),
+                  const SizedBox(width: 5),
+                  Expanded(
+                    child: Text(
+                      _scheduleLine,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: AppColors.muted,
+                        fontSize: 11,
+                      ),
+                    ),
+                  ),
+                  if (open) ...[
+                    const SizedBox(width: 6),
+                    const Text(
+                      'Cotes',
+                      style: TextStyle(
+                        color: AppColors.gold,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const Icon(
+                      Icons.chevron_right_rounded,
+                      color: AppColors.gold,
+                      size: 17,
+                    ),
+                  ],
+                ],
+              ),
+              if (quickOdds.isNotEmpty) ...[
+                const SizedBox(height: 9),
+                Row(
+                  children: [
+                    for (var i = 0; i < quickOdds.length; i++) ...[
+                      if (i > 0) const SizedBox(width: 7),
+                      Expanded(
+                        child: _HomeOddTile(
+                          key: Key(
+                            'home-quick-odd-${match.id}-'
+                            '${quickOdds[i].option.selection}',
+                          ),
+                          code: quickOdds[i].code,
+                          option: quickOdds[i].option,
+                          selected: cart.selectionMatches(
+                            match.id,
+                            quickOdds[i].option.market,
+                            quickOdds[i].option.selection,
+                          ),
+                          onTap: () => onPickOdd(quickOdds[i].option),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
       ),
     );
   }

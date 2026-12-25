@@ -8,6 +8,7 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:winnerlife/api_service.dart';
+import 'package:winnerlife/football/football_cart.dart';
 import 'package:winnerlife/screens/profile_screen.dart';
 
 String _futureIso() =>
@@ -87,6 +88,7 @@ void main() {
     // L'écran football mémorise les résultats déjà consultés dans
     // SharedPreferences : on fournit un stockage vide en test.
     SharedPreferences.setMockInitialValues(<String, Object>{});
+    footballCouponCart.clear();
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
           SystemChannels.platform,
@@ -102,6 +104,7 @@ void main() {
   tearDown(() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(SystemChannels.platform, null);
+    footballCouponCart.clear();
     ApiService.authToken = null;
     ApiService.userId = null;
     ApiService.displayName = '';
@@ -165,6 +168,8 @@ void main() {
       expect(find.text('Perdus'), findsOneWidget);
       expect(find.text('-150 GNF'), findsOneWidget);
       expect(find.text('Voir mes paris'), findsOneWidget);
+      // Le classement d'échecs est dans le salon Échecs, plus dans le profil.
+      expect(find.text('Classement'), findsNothing);
 
       // Copie d'une information personnelle.
       await tester.tap(find.byTooltip('Copier E-mail'));

@@ -241,6 +241,41 @@ class _GameRoomScreenState extends State<GameRoomScreen> {
             _openGamesSection(),
             if (widget.gameType == 'chess') ...[
               const SizedBox(height: 24),
+              Card(
+                key: const Key('chess-leaderboard-card'),
+                clipBehavior: Clip.antiAlias,
+                child: ListTile(
+                  onTap: () =>
+                      Navigator.pushNamed(context, AppRoutes.leaderboard),
+                  leading: Container(
+                    width: 42,
+                    height: 42,
+                    decoration: BoxDecoration(
+                      color: AppColors.gold.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    alignment: Alignment.center,
+                    child: const Icon(
+                      Icons.leaderboard_rounded,
+                      color: AppColors.gold,
+                      size: 22,
+                    ),
+                  ),
+                  title: const Text(
+                    'Classement des échecs',
+                    style: TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                  subtitle: const Text(
+                    'Victoire = 3 points · Nulle = 1 point',
+                    style: TextStyle(fontSize: 12),
+                  ),
+                  trailing: const Icon(
+                    Icons.chevron_right_rounded,
+                    color: AppColors.gold,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 24),
               const ChessCompetitions(),
             ],
             const SizedBox(height: 24),
