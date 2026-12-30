@@ -52,6 +52,17 @@ class _EmbeddedGameViewState extends State<EmbeddedGameView> {
               _error = error.description;
             });
           },
+          // Seuls HTTP(S) sont autorisés dans la WebView : un lien du jeu ne
+          // peut pas déclencher un schéma externe (intent:, file:, tel:…).
+          // Le pont JavaScript ne donne aucun accès au portefeuille : le
+          // serveur reste l'autorité sur les gains.
+          onNavigationRequest: (request) {
+            final uri = Uri.tryParse(request.url);
+            if (uri == null || (uri.scheme != 'https' && uri.scheme != 'http')) {
+              return NavigationDecision.prevent;
+            }
+            return NavigationDecision.navigate;
+          },
         ),
       )
       ..addJavaScriptChannel(

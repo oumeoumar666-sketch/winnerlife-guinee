@@ -44,20 +44,68 @@ class ServerSettings {
       final prefs = await SharedPreferences.getInstance();
       final api = prefs.getString(_apiKey);
       final socket = prefs.getString(_socketKey);
-      if (api != null && api.trim().isNotEmpty) _apiBaseUrl = api.trim();
-      if (socket != null && socket.trim().isNotEmpty) {
-        _socketUrl = socket.trim();
+      if (api != null && api.trim().isNotEmpty) {
+        // Revalide l'adresse enregistrée : une ancienne version a pu accepter
+        // du HTTP en clair vers un serveur public.
+        final parsed = parse(api);
+        if (parsed != null) {
+          _apiBaseUrl = parsed.api;
+          _socketUrl = parsed.socket;
+        } else {
+          await prefs.remove(_apiKey);
+          await prefs.remove(_socketKey);
+        }
+      } else if (socket != null && socket.trim().isNotEmpty) {
+        final parsed = parse(socket);
+        if (parsed != null) {
+          _apiBaseUrl = parsed.api;
+          _socketUrl = parsed.socket;
+        }
       }
     } catch (_) {
       // Un réglage local illisible ne doit pas empêcher le démarrage.
     }
   }
 
+  /// Une adresse HTTP en clair n'est acceptée que vers la boucle locale, le
+  /// réseau local ou un nom d'hôte local (serveur de test sur Wi-Fi). Vers
+  /// Internet, HTTPS est obligatoire pour qu'un jeton ne circule jamais en
+  /// clair et qu'un réglage modifié ne puisse pas détourner le trafic.
+  static bool _allowsCleartext(String host) {
+    final lower = host.toLowerCase();
+    if (lower == 'localhost' ||
+        lower == '127.0.0.1' ||
+        lower == '::1' ||
+        lower == '[::1]') {
+      return true;
+    }
+    if (lower.endsWith('.local') || lower.endsWith('.localhost')) return true;
+    // Nom d'hôte simple (sans point) : ordinateur du réseau local.
+    if (!lower.contains('.') && !lower.contains(':')) return true;
+    final parts = lower.split('.');
+    if (parts.length == 4) {
+      final octets = parts.map(int.tryParse).toList();
+      if (octets.every((octet) => octet != null && octet >= 0 && octet <= 255)) {
+        final a = octets[0]!;
+        final b = octets[1]!;
+        if (a == 10 || a == 127) return true;
+        if (a == 192 && b == 168) return true;
+        if (a == 172 && b >= 16 && b <= 31) return true;
+        if (a == 169 && b == 254) return true;
+      }
+      // IPv4 encodée en entier par certains URIs (curl) : refuse le cas
+      // exotique, seuls les formats pointés ci-dessus sont reconnus.
+      return false;
+    }
+    return false;
+  }
+
   /// Normalise une adresse saisie.
   ///
   /// Accepte `10.0.0.5:3000`, `http://10.0.0.5:3000` ou une URL complète.
   /// Le chemin est ignoré : l'API est toujours servie sous `/api` et
-  /// Socket.IO sur la racine du même hôte.
+  /// Socket.IO sur la racine du même hôte. Une adresse HTTP publique (hors
+  /// boucle locale et réseau local) est refusée : HTTPS est exigé.
   static ({String api, String socket})? parse(String input) {
     var raw = input.trim();
     if (raw.isEmpty) return null;
@@ -65,6 +113,8 @@ class ServerSettings {
     final uri = Uri.tryParse(raw);
     if (uri == null || uri.host.isEmpty) return null;
     if (uri.scheme != 'http' && uri.scheme != 'https') return null;
+    if (uri.userInfo.isNotEmpty) return null;
+    if (uri.scheme == 'http' && !_allowsCleartext(uri.host)) return null;
     final origin = '${uri.scheme}://${uri.authority}';
     return (api: '$origin/api', socket: origin);
   }

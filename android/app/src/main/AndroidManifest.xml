@@ -1,9 +1,16 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- allowBackup=false + règles d'extraction vides : ni sauvegarde cloud
+         ni transfert d'appareil ne doivent exporter la session ou les données
+         du joueur. Le HTTP en clair reste autorisé uniquement pour le serveur
+         de test sur le réseau local (l'application refuse le HTTP public). -->
     <application
         android:label="WinnerLife"
         android:name="${applicationName}"
         android:icon="@mipmap/launcher_icon"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:usesCleartextTraffic="true">
         <activity
             android:name=".MainActivity"

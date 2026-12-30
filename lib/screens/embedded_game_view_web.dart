@@ -90,6 +90,14 @@ class _EmbeddedGameViewState extends State<EmbeddedGameView> {
     final iframe = element as web.HTMLIFrameElement;
     iframe.src = widget.url;
     iframe.setAttribute('allowfullscreen', 'true');
+    // Le jeu tourne dans son propre document : le bac à sable autorise le
+    // script, les formulaires et les fenêtres surgissantes, mais interdit la
+    // navigation de la page WinnerLife et les schémas exotiques.
+    iframe.setAttribute(
+      'sandbox',
+      'allow-scripts allow-same-origin allow-forms allow-popups '
+          'allow-popups-to-escape-sandbox allow-presentation',
+    );
     iframe.setAttribute(
       'allow',
       'autoplay; fullscreen; gamepad; clipboard-write; '

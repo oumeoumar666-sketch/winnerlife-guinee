@@ -18,6 +18,7 @@ const path = require('node:path');
 const { normalizePaymentReference } = require('./payments');
 // Erreur métier commune, convertie en réponse HTTP par la couche API.
 const { ApiError } = require('./errors');
+const { safeSecretEquals } = require('./security');
 const football = require('./football');
 const promo = require('./promo');
 
@@ -73,10 +74,39 @@ function hashCode(phone, code) {
   return crypto.createHash('sha256').update(`${phone}:${code}`).digest('hex');
 }
 
+/**
+ * Empreinte d'un jeton de session : la base ne conserve jamais le jeton en
+ * clair, seule son empreinte SHA-256 permet de le vérifier.
+ */
+function hashAuthToken(token) {
+  return crypto.createHash('sha256').update(String(token)).digest('hex');
+}
+
+/** Compare un code saisi à l'empreinte enregistrée, en temps constant. */
+function codeMatches(expectedHash, owner, code) {
+  return safeSecretEquals(String(expectedHash ?? ''), hashCode(owner, code));
+}
+
 const CODE_TTL_MS = 10 * 60 * 1000;
 const CODE_COOLDOWN_MS = 60 * 1000;
 // Même délai de renvoi que Sakitoo (~30 s) pour un code téléphone.
 const PHONE_CODE_COOLDOWN_MS = 30 * 1000;
+// Au-delà de cinq codes faux, le code est verrouillé jusqu'à expiration ou
+// jusqu'à la demande d'un nouveau code.
+const MAX_CODE_ATTEMPTS = 5;
+// Durée de vie d'une session, renouvelée à chaque connexion réussie.
+const SESSION_TTL_MS = (() => {
+  const days = Number(process.env.SESSION_TTL_DAYS ?? 30);
+  return (Number.isFinite(days) && days > 0 ? days : 30) * 24 * 60 * 60 * 1000;
+})();
+
+function codeLockedError() {
+  return new ApiError(
+    'too_many_attempts',
+    'Trop de tentatives. Demandez un nouveau code.',
+    429,
+  );
+}
 
 function accountBlockedError() {
   return new ApiError(
@@ -619,6 +649,18 @@ class MemoryStore {
     return user;
   }
 
+  /**
+   * Ouvre une session : jeton aléatoire remis une seule fois au client,
+   * empreinte stockée côté serveur avec une date d'expiration. Un seul jeton
+   * actif par compte (une nouvelle connexion remplace le précédent).
+   */
+  _issueSession(user) {
+    const token = crypto.randomBytes(32).toString('hex');
+    user.authToken = hashAuthToken(token);
+    user.authExpiresAt = new Date(this.clock() + SESSION_TTL_MS);
+    return token;
+  }
+
   _getOrCreateUser(phone) {
     const existingId = this.usersByPhone.get(phone);
     if (existingId) return this.users.get(existingId);
@@ -713,6 +755,7 @@ class MemoryStore {
       expiresAt: new Date(this.clock() + CODE_TTL_MS),
       createdAt: new Date(this.clock()),
       consumed: false,
+      attempts: 0,
     });
     return { phone, code };
   }
@@ -721,12 +764,15 @@ class MemoryStore {
     const phone = normalizePhone(phoneRaw);
     const record = this.loginCodes.get(phone);
     const now = this.clock();
-    if (
-      !record ||
-      record.consumed ||
-      record.expiresAt.getTime() <= now ||
-      record.codeHash !== hashCode(phone, String(code ?? '').trim())
-    ) {
+    if (!record || record.consumed || record.expiresAt.getTime() <= now) {
+      throw new ApiError('invalid_code', 'Code incorrect ou expiré', 401);
+    }
+    if ((record.attempts ?? 0) >= MAX_CODE_ATTEMPTS) {
+      throw codeLockedError();
+    }
+    if (!codeMatches(record.codeHash, phone, String(code ?? '').trim())) {
+      record.attempts = (record.attempts ?? 0) + 1;
+      if (record.attempts >= MAX_CODE_ATTEMPTS) throw codeLockedError();
       throw new ApiError('invalid_code', 'Code incorrect ou expiré', 401);
     }
     record.consumed = true;
@@ -734,10 +780,10 @@ class MemoryStore {
     if (this.blockedPlayers.has(user.id)) {
       throw new ApiError('account_blocked', 'Ce compte est bloqué. Contactez le support.', 403);
     }
-    user.authToken = crypto.randomBytes(32).toString('hex');
+    const token = this._issueSession(user);
     return {
       userId: user.id,
-      token: user.authToken,
+      token,
       displayName: user.displayName,
       phone: user.phone,
       email: user.email ?? null,
@@ -765,6 +811,7 @@ class MemoryStore {
       expiresAt: new Date(this.clock() + CODE_TTL_MS),
       createdAt: new Date(this.clock()),
       consumed: false,
+      attempts: 0,
     });
     return { email, code };
   }
@@ -773,12 +820,15 @@ class MemoryStore {
     const email = normalizeEmail(emailRaw);
     const record = this.emailLoginCodes.get(email);
     const now = this.clock();
-    if (
-      !record ||
-      record.consumed ||
-      record.expiresAt.getTime() <= now ||
-      record.codeHash !== hashCode(email, String(code ?? '').trim())
-    ) {
+    if (!record || record.consumed || record.expiresAt.getTime() <= now) {
+      throw new ApiError('invalid_code', 'Code incorrect ou expiré', 401);
+    }
+    if ((record.attempts ?? 0) >= MAX_CODE_ATTEMPTS) {
+      throw codeLockedError();
+    }
+    if (!codeMatches(record.codeHash, email, String(code ?? '').trim())) {
+      record.attempts = (record.attempts ?? 0) + 1;
+      if (record.attempts >= MAX_CODE_ATTEMPTS) throw codeLockedError();
       throw new ApiError('invalid_code', 'Code incorrect ou expiré', 401);
     }
     record.consumed = true;
@@ -786,10 +836,10 @@ class MemoryStore {
     if (this.blockedPlayers.has(user.id)) {
       throw new ApiError('account_blocked', 'Ce compte est bloqué. Contactez le support.', 403);
     }
-    user.authToken = crypto.randomBytes(32).toString('hex');
+    const token = this._issueSession(user);
     return {
       userId: user.id,
-      token: user.authToken,
+      token,
       displayName: user.displayName,
       email,
       phone: user.phone ?? null,
@@ -905,10 +955,10 @@ class MemoryStore {
     const isNewAccount = !existingId;
     const user = this._getOrCreateUser(phone);
     if (this.blockedPlayers.has(user.id)) throw accountBlockedError();
-    user.authToken = crypto.randomBytes(32).toString('hex');
+    const token = this._issueSession(user);
     return {
       userId: user.id,
-      token: user.authToken,
+      token,
       displayName: user.displayName,
       phone: user.phone,
       email: user.email ?? null,
@@ -997,6 +1047,7 @@ class MemoryStore {
       expiresAt: new Date(now + CODE_TTL_MS),
       consumedAt: null,
       createdAt: new Date(now),
+      attempts: 0,
     };
     this.emailLinkCodes.set(record.id, record);
     return { email, code };
@@ -1022,14 +1073,20 @@ class MemoryStore {
         record.email === email &&
         record.consumedAt == null &&
         record.expiresAt.getTime() > now &&
-        record.codeHash === hashCode(email, code)
+        (!match || record.createdAt.getTime() > match.createdAt.getTime())
       ) {
-        if (!match || record.createdAt.getTime() > match.createdAt.getTime()) {
-          match = record;
-        }
+        match = record;
       }
     }
     if (!match) {
+      throw new ApiError('invalid_code', 'Code incorrect ou expiré', 400);
+    }
+    if ((match.attempts ?? 0) >= MAX_CODE_ATTEMPTS) {
+      throw codeLockedError();
+    }
+    if (!codeMatches(match.codeHash, email, code)) {
+      match.attempts = (match.attempts ?? 0) + 1;
+      if (match.attempts >= MAX_CODE_ATTEMPTS) throw codeLockedError();
       throw new ApiError('invalid_code', 'Code incorrect ou expiré', 400);
     }
     const ownerId = this.usersByEmail.get(email);
@@ -1048,20 +1105,30 @@ class MemoryStore {
 
   async findUserByToken(token) {
     if (!token) return null;
+    const candidate = hashAuthToken(token);
     for (const user of this.users.values()) {
-      if (user.authToken === token) {
-        const latestKyc = this._latestKyc(user.id);
-        return {
-          id: user.id,
-          phone: user.phone ?? latestKyc?.phone ?? null,
-          linkedPhone: user.phone ?? null,
-          email: user.email ?? null,
-          displayName: user.displayName,
-          balanceGNF: this.wallets.get(user.id) ?? 0,
-          kycStatus: latestKyc?.status ?? 'not_submitted',
-          blocked: this.blockedPlayers.has(user.id),
-        };
+      if (!user.authToken) continue;
+      if (!safeSecretEquals(user.authToken, candidate)) continue;
+      if (
+        !user.authExpiresAt ||
+        user.authExpiresAt.getTime() <= this.clock()
+      ) {
+        // Session expirée : le jeton est invalidé au passage.
+        user.authToken = null;
+        user.authExpiresAt = null;
+        return null;
       }
+      const latestKyc = this._latestKyc(user.id);
+      return {
+        id: user.id,
+        phone: user.phone ?? latestKyc?.phone ?? null,
+        linkedPhone: user.phone ?? null,
+        email: user.email ?? null,
+        displayName: user.displayName,
+        balanceGNF: this.wallets.get(user.id) ?? 0,
+        kycStatus: latestKyc?.status ?? 'not_submitted',
+        blocked: this.blockedPlayers.has(user.id),
+      };
     }
     return null;
   }
@@ -1130,10 +1197,10 @@ class MemoryStore {
       this._grantSignupBonus(user.id, user.createdAt);
     }
 
-    user.authToken = crypto.randomBytes(32).toString('hex');
+    const token = this._issueSession(user);
     return {
       userId: user.id,
-      token: user.authToken,
+      token,
       displayName: user.displayName,
       email: user.email ?? address,
       phone: user.phone ?? null,
@@ -1274,6 +1341,7 @@ class MemoryStore {
     const user = this._requireUser(userId);
     const revoked = Boolean(user.authToken);
     user.authToken = null;
+    user.authExpiresAt = null;
     return { revoked };
   }
 
@@ -4079,21 +4147,50 @@ class PostgresStore {
     return { phone, code };
   }
 
+  /**
+   * Vérifie et consomme un code de connexion sous verrou de ligne : le
+   * compteur d'échecs ne peut pas être contourné par des requêtes simultanées.
+   * Les échecs sont validés (commit) pour que le compteur soit conservé.
+   * `column` n'est jamais une donnée externe (toujours 'phone' ou 'email').
+   */
+  async _verifyStoredLoginCode(column, address, code, errorStatus) {
+    const result = await withTransaction(this.pool, async (client) => {
+      const latest = await client.query(
+        `select id, code_hash, attempts from login_codes
+          where ${column} = $1 and consumed_at is null and expires_at > now()
+          order by created_at desc limit 1
+          for update`,
+        [address],
+      );
+      if (!latest.rowCount) return { failure: 'invalid' };
+      const candidate = latest.rows[0];
+      if ((candidate.attempts ?? 0) >= MAX_CODE_ATTEMPTS) {
+        return { failure: 'locked' };
+      }
+      if (!codeMatches(candidate.code_hash, address, String(code ?? '').trim())) {
+        const nextAttempts = (candidate.attempts ?? 0) + 1;
+        await client.query('update login_codes set attempts = $1 where id = $2', [
+          nextAttempts,
+          candidate.id,
+        ]);
+        return {
+          failure: nextAttempts >= MAX_CODE_ATTEMPTS ? 'locked' : 'invalid',
+        };
+      }
+      await client.query('update login_codes set consumed_at = now() where id = $1', [
+        candidate.id,
+      ]);
+      return { ok: true };
+    });
+    if (result.failure === 'locked') throw codeLockedError();
+    if (result.failure === 'invalid') {
+      throw new ApiError('invalid_code', 'Code incorrect ou expiré', errorStatus);
+    }
+  }
+
   async verifyLoginCode(phoneRaw, code) {
     const phone = normalizePhone(phoneRaw);
-    const match = await this.pool.query(
-      `select id from login_codes
-        where phone = $1 and code_hash = $2
-          and consumed_at is null and expires_at > now()
-        order by created_at desc limit 1`,
-      [phone, hashCode(phone, String(code ?? '').trim())],
-    );
-    if (!match.rowCount) {
-      throw new ApiError('invalid_code', 'Code incorrect ou expiré', 401);
-    }
-    await this.pool.query('update login_codes set consumed_at = now() where id = $1', [
-      match.rows[0].id,
-    ]);
+    await this._verifyStoredLoginCode('phone', phone, code, 401);
 
     return withTransaction(this.pool, async (client) => {
       const existing = await client.query('select * from users where phone = $1', [phone]);
@@ -4123,7 +4220,10 @@ class PostgresStore {
         user = created.rows[0];
       }
       const token = crypto.randomBytes(32).toString('hex');
-      await client.query('update users set auth_token = $1 where id = $2', [token, user.id]);
+      await client.query(
+        'update users set auth_token = $1, auth_expires_at = $2 where id = $3',
+        [hashAuthToken(token), new Date(Date.now() + SESSION_TTL_MS), user.id],
+      );
       const wallet = await client.query('select balance_gnf from wallets where user_id = $1', [
         user.id,
       ]);
@@ -4166,19 +4266,7 @@ class PostgresStore {
 
   async verifyEmailLoginCode(emailRaw, code) {
     const email = normalizeEmail(emailRaw);
-    const match = await this.pool.query(
-      `select id from login_codes
-        where email = $1 and code_hash = $2
-          and consumed_at is null and expires_at > now()
-        order by created_at desc limit 1`,
-      [email, hashCode(email, String(code ?? '').trim())],
-    );
-    if (!match.rowCount) {
-      throw new ApiError('invalid_code', 'Code incorrect ou expiré', 401);
-    }
-    await this.pool.query('update login_codes set consumed_at = now() where id = $1', [
-      match.rows[0].id,
-    ]);
+    await this._verifyStoredLoginCode('email', email, code, 401);
 
     return withTransaction(this.pool, async (client) => {
       const existing = await client.query('select * from users where email = $1', [email]);
@@ -4208,7 +4296,10 @@ class PostgresStore {
         user = created.rows[0];
       }
       const token = crypto.randomBytes(32).toString('hex');
-      await client.query('update users set auth_token = $1 where id = $2', [token, user.id]);
+      await client.query(
+        'update users set auth_token = $1, auth_expires_at = $2 where id = $3',
+        [hashAuthToken(token), new Date(Date.now() + SESSION_TTL_MS), user.id],
+      );
       const wallet = await client.query('select balance_gnf from wallets where user_id = $1', [
         user.id,
       ]);
@@ -4299,10 +4390,10 @@ class PostgresStore {
       }
 
       const token = crypto.randomBytes(32).toString('hex');
-      await client.query('update users set auth_token = $1 where id = $2', [
-        token,
-        user.id,
-      ]);
+      await client.query(
+        'update users set auth_token = $1, auth_expires_at = $2 where id = $3',
+        [hashAuthToken(token), new Date(Date.now() + SESSION_TTL_MS), user.id],
+      );
       const wallet = await client.query(
         'select balance_gnf from wallets where user_id = $1',
         [user.id],
@@ -4486,10 +4577,10 @@ class PostgresStore {
           isNewAccount = true;
         }
         const token = crypto.randomBytes(32).toString('hex');
-        await client.query('update users set auth_token = $1 where id = $2', [
-          token,
-          user.id,
-        ]);
+        await client.query(
+          'update users set auth_token = $1, auth_expires_at = $2 where id = $3',
+          [hashAuthToken(token), new Date(Date.now() + SESSION_TTL_MS), user.id],
+        );
         const wallet = await client.query(
           'select balance_gnf from wallets where user_id = $1',
           [user.id],
@@ -4652,7 +4743,7 @@ class PostgresStore {
     const email = normalizeEmail(emailRaw);
     const code = String(codeRaw ?? '').trim();
     try {
-      return await withTransaction(this.pool, async (client) => {
+      const result = await withTransaction(this.pool, async (client) => {
         const found = await client.query(
           'select * from users where id = $1 for update',
           [userId],
@@ -4673,15 +4764,32 @@ class PostgresStore {
             409,
           );
         }
-        const match = await client.query(
-          `select id from email_link_codes
-            where user_id = $1 and email = $2 and code_hash = $3
+        const latest = await client.query(
+          `select id, code_hash, attempts from email_link_codes
+            where user_id = $1 and email = $2
               and consumed_at is null and expires_at > now()
-            order by created_at desc limit 1`,
-          [user.id, email, hashCode(email, code)],
+            order by created_at desc limit 1
+            for update`,
+          [user.id, email],
         );
-        if (!match.rowCount) {
+        if (!latest.rowCount) {
           throw new ApiError('invalid_code', 'Code incorrect ou expiré', 400);
+        }
+        const candidate = latest.rows[0];
+        if ((candidate.attempts ?? 0) >= MAX_CODE_ATTEMPTS) {
+          // La transaction est validée : l'état verrouillé persiste.
+          return { failure: 'locked' };
+        }
+        if (!codeMatches(candidate.code_hash, email, code)) {
+          const nextAttempts = (candidate.attempts ?? 0) + 1;
+          await client.query(
+            'update email_link_codes set attempts = $1 where id = $2',
+            [nextAttempts, candidate.id],
+          );
+          // Ne jamais lever ici : l'incrément doit être conservé (commit).
+          return {
+            failure: nextAttempts >= MAX_CODE_ATTEMPTS ? 'locked' : 'invalid',
+          };
         }
         const owner = await client.query(
           'select id from users where email = $1 and id <> $2',
@@ -4696,7 +4804,7 @@ class PostgresStore {
         }
         await client.query(
           'update email_link_codes set consumed_at = now() where id = $1',
-          [match.rows[0].id],
+          [candidate.id],
         );
         await client.query('update users set email = $1 where id = $2', [
           email,
@@ -4704,6 +4812,11 @@ class PostgresStore {
         ]);
         return { userId: user.id, email };
       });
+      if (result?.failure === 'locked') throw codeLockedError();
+      if (result?.failure === 'invalid') {
+        throw new ApiError('invalid_code', 'Code incorrect ou expiré', 400);
+      }
+      return result;
     } catch (error) {
       if (error?.code === '23505') {
         throw new ApiError(
@@ -4723,8 +4836,9 @@ class PostgresStore {
          from users u
          join wallets w on w.user_id = u.id
          left join player_blocks b on b.user_id = u.id
-        where u.auth_token = $1`,
-      [token],
+        where u.auth_token = $1
+          and u.auth_expires_at > now()`,
+      [hashAuthToken(token)],
     );
     if (!result.rowCount) return null;
     const row = result.rows[0];
@@ -4943,9 +5057,10 @@ class PostgresStore {
         throw new ApiError('user_not_found', 'Utilisateur inconnu', 404);
       }
       const revoked = Boolean(found.rows[0].auth_token);
-      await client.query('update users set auth_token = null where id = $1', [
-        userId,
-      ]);
+      await client.query(
+        'update users set auth_token = null, auth_expires_at = null where id = $1',
+        [userId],
+      );
       return { revoked };
     });
   }

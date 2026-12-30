@@ -23,6 +23,74 @@ function positiveNumber(value, fallback, label) {
   return numeric;
 }
 
+function defaultKeyFor(req) {
+  return (
+    req.ip || req.socket?.remoteAddress || req.connection?.remoteAddress || 'unknown'
+  );
+}
+
+/**
+ * Compteur d'échecs (jeton administrateur invalide, code OTP erroné…) :
+ * seules les tentatives ratées sont comptées, un usage normal n'est jamais
+ * freiné. `check` indique si le quota est atteint, `fail` enregistre un échec
+ * et `reset` efface le compteur (après un succès).
+ */
+function createFailureLimiter({
+  windowMs = 15 * 60 * 1000,
+  max = 10,
+  now = () => Date.now(),
+  keyFor = defaultKeyFor,
+} = {}) {
+  const window = positiveNumber(windowMs, 15 * 60 * 1000, 'windowMs');
+  const limit = Number(max);
+  if (!Number.isFinite(limit) || limit <= 0) {
+    throw new TypeError('max invalide');
+  }
+  const buckets = new Map();
+  let lastCleanup = 0;
+
+  function cleanup(at) {
+    if (at - lastCleanup < window) return;
+    lastCleanup = at;
+    for (const [key, bucket] of buckets) {
+      if (bucket.resetAt <= at) buckets.delete(key);
+    }
+  }
+
+  return {
+    check(req) {
+      const at = now();
+      cleanup(at);
+      const bucket = buckets.get(String(keyFor(req) || 'unknown'));
+      if (!bucket || bucket.resetAt <= at || bucket.count < limit) {
+        return { blocked: false, retryAfter: 0 };
+      }
+      return {
+        blocked: true,
+        retryAfter: Math.max(1, Math.ceil((bucket.resetAt - at) / 1000)),
+      };
+    },
+    fail(req) {
+      const at = now();
+      cleanup(at);
+      const key = String(keyFor(req) || 'unknown');
+      let bucket = buckets.get(key);
+      if (!bucket || bucket.resetAt <= at) {
+        bucket = { count: 0, resetAt: at + window };
+        buckets.set(key, bucket);
+      }
+      bucket.count += 1;
+      return bucket.count;
+    },
+    reset(req) {
+      buckets.delete(String(keyFor(req) || 'unknown'));
+    },
+    dispose() {
+      buckets.clear();
+    },
+  };
+}
+
 /**
  * @param {object} [options]
  * @param {number} [options.windowMs] durée de la fenêtre (60 s par défaut)
@@ -36,8 +104,7 @@ function createRateLimiter({
   windowMs,
   max,
   now = () => Date.now(),
-  keyFor = (req) =>
-    req.ip || req.socket?.remoteAddress || req.connection?.remoteAddress || 'unknown',
+  keyFor = defaultKeyFor,
   skip = null,
 } = {}) {
   const window = positiveNumber(
@@ -102,5 +169,6 @@ function createRateLimiter({
 module.exports = {
   DEFAULT_MAX,
   DEFAULT_WINDOW_MS,
+  createFailureLimiter,
   createRateLimiter,
 };

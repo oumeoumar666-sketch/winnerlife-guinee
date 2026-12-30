@@ -80,13 +80,45 @@ class ApiService {
     );
   }
 
-  /// Ferme la session locale et efface le jeton de l'appareil.
+  /// Ferme la session : efface immédiatement le jeton de l'appareil et
+  /// révoque le jeton côté serveur (au mieux, si le réseau répond).
+  ///
+  /// La révocation serveur garantit qu'une copie du jeton dérobée avant la
+  /// déconnexion cesse d'être utilisable.
   static Future<void> logout() async {
+    final token = authToken;
+    _clearLocalSession();
+    if (token != null && token.isNotEmpty) {
+      try {
+        await http
+            .post(
+              Uri.parse('$baseUrl/auth/logout'),
+              headers: {
+                'Content-Type': 'application/json',
+                'Authorization': 'Bearer $token',
+              },
+            )
+            .timeout(const Duration(seconds: 5));
+      } catch (_) {
+        // Hors ligne : le jeton local est déjà effacé et le jeton serveur
+        // expirera de lui-même (30 jours) ou sera remplacé à la reconnexion.
+      }
+    }
+    await SessionService.clear();
+  }
+
+  static void _clearLocalSession() {
     authToken = null;
     userId = null;
     displayName = '';
     phone = '';
     email = '';
+  }
+
+  /// Le serveur a refusé le jeton (expiré ou révoqué) : on purge la session
+  /// locale pour revenir proprement à l'écran de connexion.
+  static Future<void> _handleExpiredSession() async {
+    _clearLocalSession();
     await SessionService.clear();
   }
 
@@ -718,10 +750,14 @@ class ApiService {
   // ---------------------------------------------------------------------
 
   static Future<Map<String, dynamic>> _get(String path) async {
+    final sentToken = authToken;
     try {
       final response = await http
           .get(Uri.parse('$baseUrl$path'), headers: _headers())
           .timeout(_timeout);
+      if (response.statusCode == 401 && sentToken != null) {
+        await _handleExpiredSession();
+      }
       return _parseResponse(response);
     } catch (error) {
       return {
@@ -737,6 +773,7 @@ class ApiService {
     String? idempotencyKey,
     Duration? timeout,
   }) async {
+    final sentToken = authToken;
     try {
       final response = await http
           .post(
@@ -745,6 +782,9 @@ class ApiService {
             body: jsonEncode(body),
           )
           .timeout(timeout ?? _timeout);
+      if (response.statusCode == 401 && sentToken != null) {
+        await _handleExpiredSession();
+      }
       return _parseResponse(response);
     } catch (error) {
       return {

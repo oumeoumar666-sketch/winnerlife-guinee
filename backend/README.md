@@ -73,13 +73,54 @@ football et parties d'échecs arbitrées côté serveur.
   puis le joueur saisit l'identifiant de transaction et un opérateur confirme
   l'encaissement via `/api/admin/transactions/:id/confirm`. Les fonds ne sont
   jamais crédités automatiquement tant que l'API marchand n'est pas branchée ;
-- **pas de jeton expirant** : le jeton de session reste valide jusqu'à la
-  prochaine connexion ;
-- **pas de limitation de débit globale** sur les routes (seule la demande de
-  code est espacée) ;
 - **versement des prix outillé mais manuel** : l'administration clôture le
   tournoi et verse les prix depuis la cagnotte ; le versement automatique sur
-  un résultat de partie reste à brancher.
+  un résultat de partie reste à brancher ;
+- **comptes administrateurs nominatifs** : l'administration repose encore sur
+  le jeton partagé `ADMIN_TOKEN` (comparaison en temps constant et plafond
+  d'échecs par IP) ; le nom d'opérateur du journal d'audit est déclaratif.
+
+## Durcissement sécurité
+
+- **Sessions** : jeton aléatoire de 32 octets (64 caractères hexadécimaux)
+  remis une seule fois au client. La base ne conserve que son empreinte
+  SHA-256 (`users.auth_token`), jamais le clair. Un seul jeton actif par compte
+  (rotation à chaque connexion), expiration `SESSION_TTL_DAYS` (30 jours par
+  défaut, `users.auth_expires_at`), révocation immédiate par
+  `POST /api/auth/logout` ou par l'administration. Un jeton expiré ou révoqué
+  reçoit `401 unauthorized` et l'application purge sa session locale.
+- **Codes de connexion** (e-mail, SMS legacy, liaison e-mail) : 6 chiffres
+  générés par `crypto.randomInt`, durée de vie 10 min, renvoi espacé,
+  comparaison en temps constant, verrouillage définitif du code après 5 échecs
+  (`429 too_many_attempts`). S'ajoutent des plafonds d'échecs par IP :
+  50 échecs / 10 min sur les vérifications de code et 10 échecs / 15 min sur
+  le jeton administrateur. La connexion téléphone Sakitoo conserve son propre
+  compteur d'essais.
+- **En-têtes HTTP** : suppression de `X-Powered-By`, `X-Content-Type-Options:
+  nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`,
+  `Cross-Origin-Opener-Policy`, `X-Permitted-Cross-Domain-Policies` et CSP sur
+  toutes les réponses (API et build web) ; HSTS en production ou sur connexion
+  HTTPS. `Cache-Control: no-store` sur toutes les réponses d'API (les assets
+  versionnés du build web gardent leur cache). Les erreurs de parseur JSON
+  (corps illisible, trop volumineux) répondent en JSON sans pile d'appels.
+- **Débit et CORS** : limiteur par IP (600 requêtes/min par défaut) appliqué à
+  `/api` **et** aux alias historiques montés à la racine (`/auth`, `/wallet`,
+  `/admin`…), sans compter les fichiers du site. `Access-Control-Allow-Private-Network`
+  n'est accordé qu'aux origines en boucle locale (`localhost`, `127.0.0.1`,
+  `[::1]`), jamais à un site public même quand `CORS_ORIGINS=*`.
+- **Documents KYC** : validation à l'entrée par signature réelle du fichier
+  (PNG, JPEG, WebP, PDF uniquement, 4 Mo max) ; à la sortie administrateur, la
+  pièce est renvoyée avec un type de la liste blanche, `nosniff`,
+  `Cache-Control: private, no-store` et `Content-Security-Policy: default-src
+  'none'; sandbox`. Un type hérité non autorisé est refusé (`415`).
+- **Application Flutter** : jeton et profil stockés dans `flutter_secure_storage`
+  (migration puis suppression des anciennes clés `SharedPreferences`), purge
+  locale sur réponse `401`, révocation serveur à la déconnexion. Le HTTP en
+  clair est refusé vers un serveur public (HTTPS obligatoire hors boucle
+  locale / réseau local). Sauvegarde et transfert Android désactivés
+  (`allowBackup="false"`, règles d'extraction vides). WebView limitée aux
+  schémas HTTP(S) ; iframe web en bac à sable ; en-têtes de sécurité
+  équivalents dans `firebase.json` pour Firebase Hosting.
 
 ## Autorité de jeu (échecs)
 
@@ -258,6 +299,7 @@ de liaison e-mail) est refusé côté serveur avec `429 too_many_requests`.
 | `SMS_HTTP_URL`, `SMS_HTTP_TOKEN` | Agrégateur HTTP générique : POST JSON `{ to, message, sender }`. |
 | `TRUST_PROXY` | `1` derrière Render/Caddy pour que l’adresse IP du journal d’audit soit celle du client. |
 | `CORS_ORIGINS` | Origines autorisées à appeler l'API depuis un navigateur. Vide ou `*` : toutes. Sinon liste séparée par des virgules, ex. `https://winnerlife.gn,https://www.winnerlife.gn`. |
+| `SESSION_TTL_DAYS` | Durée de vie d'une session en jours, renouvelée à chaque connexion (défaut `30`). |
 | `WEB_APP_DIR` | Dossier du build Flutter web servi à la racine (défaut : `backend/public`). |
 | `PORT` | Port d'écoute (Render le fournit automatiquement). |
 | `MOVE_TIME_MS` | Temps par coup, en millisecondes (défaut 60000). |
@@ -404,6 +446,7 @@ Idempotence : en-tête `Idempotency-Key: <chaîne unique par action>`.
 | `POST` | `/api/auth/verify-email-code` | Valide le code e-mail, renvoie `userId` + `token` + `email`. |
 | `POST` | `/api/auth/request-code` | Envoie un code SMS (suspendu par défaut, voir `SMS_LOGIN_ENABLED`). |
 | `POST` | `/api/auth/verify-code` | Valide le code SMS, renvoie `userId` + `token`. |
+| `POST` | `/api/auth/logout` | Session requise : révoque immédiatement le jeton courant (`{ revoked }`). |
 | `GET` | `/api/me` | Profil, e-mail, téléphone, solde et statut KYC du joueur connecté. |
 | `GET` | `/api/kyc` | Statut KYC et dernier dossier (sans la pièce). |
 | `POST` | `/api/kyc` | Transmet un dossier KYC avec la pièce en base64. |
@@ -425,7 +468,7 @@ Idempotence : en-tête `Idempotency-Key: <chaîne unique par action>`.
 | `GET` | `/api/admin/settings` | Réglages globaux de l'app joueur (`{ settings }`, avec `updatedAt` et `updatedBy`) (jeton admin). |
 | `PUT` / `PATCH` | `/api/admin/settings` | Met à jour tout ou partie des réglages (`maintenanceEnabled`, `maintenanceMessage`, `announcement`, `games`) ; validation stricte `invalid_config` et audit `settings.update` (jeton admin). |
 | `GET` | `/api/admin/kyc?status=pending` | File d'attente KYC (jeton admin). |
-| `GET` | `/api/admin/kyc/:id/document` | Télécharge la pièce justificative (jeton admin). |
+| `GET` | `/api/admin/kyc/:id/document` | Télécharge la pièce justificative (jeton admin ; type de la liste blanche, `nosniff`, CSP `sandbox`). |
 | `POST` | `/api/admin/kyc/:id/verify` | Valide un dossier KYC (jeton admin). |
 | `POST` | `/api/admin/kyc/:id/reject` | Refuse un dossier, motif obligatoire (jeton admin). |
 | `GET` | `/api/admin/audit` | Journal d’audit : filtres `action`, `targetType`, `targetId`, `limit`, `before` (jeton admin). |

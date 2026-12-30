@@ -57,4 +57,42 @@ void main() {
     expect(ServerSettings.apiBaseUrl, ServerSettings.defaultApiBaseUrl);
     expect(ServerSettings.socketUrl, ServerSettings.defaultSocketUrl);
   });
+
+  test('refuse le HTTP en clair vers un serveur public', () {
+    expect(ServerSettings.parse('http://api.winnerlife.gn'), isNull);
+    expect(ServerSettings.parse('api.winnerlife.gn:3000'), isNull);
+    expect(ServerSettings.parse('http://203.0.113.10:3000'), isNull);
+    expect(ServerSettings.parse('http://172.32.0.1:3000'), isNull);
+    // Le HTTPS reste toujours accepté vers un hôte public.
+    expect(ServerSettings.parse('https://api.winnerlife.gn'), isNotNull);
+    // IPv6 publique en HTTP refusée.
+    expect(ServerSettings.parse('http://[2001:db8::1]:3000'), isNull);
+  });
+
+  test('autorise le HTTP local pour les tests sur le réseau local', () {
+    expect(ServerSettings.parse('http://localhost:3000'), isNotNull);
+    expect(ServerSettings.parse('http://127.0.0.1:3000'), isNotNull);
+    expect(ServerSettings.parse('http://[::1]:3000'), isNotNull);
+    expect(ServerSettings.parse('http://192.168.1.20:3000'), isNotNull);
+    expect(ServerSettings.parse('http://172.16.0.5:3000'), isNotNull);
+    expect(ServerSettings.parse('http://mypc:3000'), isNotNull);
+  });
+
+  test('refuse les identifiants dans l’adresse', () {
+    expect(
+      ServerSettings.parse('https://joueur:secret@api.winnerlife.gn'),
+      isNull,
+    );
+  });
+
+  test('une adresse HTTP publique enregistrée est ignorée au démarrage', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      'winnerlife.server.apiBaseUrl': 'http://api.winnerlife.gn/api',
+      'winnerlife.server.socketUrl': 'http://api.winnerlife.gn',
+    });
+    ServerSettings.forgetForTest();
+    await ServerSettings.load();
+    expect(ServerSettings.apiBaseUrl, ServerSettings.defaultApiBaseUrl);
+    expect(ServerSettings.isCustom, isFalse);
+  });
 }

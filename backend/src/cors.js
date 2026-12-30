@@ -42,6 +42,27 @@ function parseCorsOrigins(value) {
   return origins;
 }
 
+/**
+ * Seule une page servie en boucle locale (tests sur la machine) reçoit
+ * l'accord « Private Network Access » : accorder cet en-tête à toutes les
+ * origines avec CORS `*` laisserait n'importe quel site public sonder le
+ * réseau local du visiteur.
+ */
+function isLoopbackOrigin(origin) {
+  if (!origin) return false;
+  try {
+    const hostname = new URL(String(origin)).hostname.toLowerCase();
+    return (
+      hostname === 'localhost' ||
+      hostname === '127.0.0.1' ||
+      hostname === '::1' ||
+      hostname === '[::1]'
+    );
+  } catch {
+    return false;
+  }
+}
+
 function createCors(value) {
   const allowed = parseCorsOrigins(value);
   const allowAll = allowed === '*';
@@ -77,9 +98,12 @@ function createCors(value) {
       res.setHeader('Access-Control-Allow-Methods', ALLOWED_METHODS);
       res.setHeader('Access-Control-Allow-Headers', ALLOWED_HEADERS);
       res.setHeader('Access-Control-Max-Age', '86400');
-      // Chrome demande cet accord pour un site public qui appelle une adresse
-      // locale (test sur le Wi-Fi depuis un navigateur PC).
-      if (req.headers['access-control-request-private-network'] === 'true') {
+      // Chrome demande cet accord pour une page locale qui appelle le serveur
+      // local. On ne l'accorde qu'aux origines en boucle locale.
+      if (
+        req.headers['access-control-request-private-network'] === 'true' &&
+        isLoopbackOrigin(origin)
+      ) {
         res.setHeader('Access-Control-Allow-Private-Network', 'true');
       }
       res.status(204).end();

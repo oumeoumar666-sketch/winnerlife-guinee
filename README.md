@@ -517,9 +517,12 @@ de la marque.
   configuré par défaut est un numéro personnel ;
 - la pièce KYC est stockée en base64 dans PostgreSQL. Pour un volume important,
   la déplacer vers un stockage objet chiffré et ne garder qu'une référence ;
-- le jeton de session est conservé avec `shared_preferences`. Pour une mise en
-  production avec de l'argent réel, le déplacer vers un stockage sécurisé
-  (`flutter_secure_storage`) et lui ajouter une expiration côté serveur ;
+- la sécurité de base est en place : jeton de session haché et expirant
+  (30 jours, révocable à la déconnexion), codes de connexion verrouillés après
+  5 échecs, limitation de débit par IP, en-têtes de sécurité HTTP et CSP,
+  session stockée dans `flutter_secure_storage` (migration automatique depuis
+  `shared_preferences`), HTTP public refusé et sauvegarde Android désactivée.
+  Voir `backend/README.md` (« Durcissement sécurité ») pour le détail ;
 - l'administration repose sur un jeton `ADMIN_TOKEN` partagé ; le nom
   d'opérateur du journal d'audit est déclaratif. Des comptes nominatifs avec
   rôles et sessions courtes restent à ajouter ;

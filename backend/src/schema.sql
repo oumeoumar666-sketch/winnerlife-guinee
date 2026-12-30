@@ -22,6 +22,8 @@ create table if not exists users (
 alter table users alter column phone drop not null;
 alter table users add column if not exists email text;
 alter table users add column if not exists firebase_uid text;
+-- Fin de validité de la session (renouvelée à chaque connexion, 30 jours).
+alter table users add column if not exists auth_expires_at timestamptz;
 create unique index if not exists users_email_unique on users (email);
 
 -- Un compte Firebase ne peut être relié qu'à un seul joueur WinnerLife.
@@ -228,6 +230,8 @@ create table if not exists login_codes (
 -- Migration douce : un code peut viser un téléphone (SMS) ou un e-mail.
 alter table login_codes alter column phone drop not null;
 alter table login_codes add column if not exists email text;
+-- Nombre de codes faux saisis pour ce code (verrouillage à 5).
+alter table login_codes add column if not exists attempts int not null default 0;
 
 create index if not exists login_codes_phone_idx
   on login_codes (phone, created_at desc);
@@ -271,6 +275,9 @@ create table if not exists email_link_codes (
   consumed_at timestamptz,
   created_at  timestamptz not null default now()
 );
+
+-- Nombre de codes faux saisis pour ce code de liaison (verrouillage à 5).
+alter table email_link_codes add column if not exists attempts int not null default 0;
 
 create index if not exists email_link_codes_user_idx
   on email_link_codes (user_id, created_at desc);

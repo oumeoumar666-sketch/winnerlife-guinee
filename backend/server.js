@@ -19,6 +19,7 @@ const { createStore } = require('./src/store');
 const { createApi } = require('./src/api');
 const { createCors } = require('./src/cors');
 const { createRateLimiter } = require('./src/rate_limit');
+const { createSecurityHeaders } = require('./src/security');
 const { createSmsSenderFromEnv } = require('./src/sms');
 const { createEmailSenderFromEnv } = require('./src/email');
 const { createSakitooFromEnv } = require('./src/sakitoo');
@@ -42,6 +43,36 @@ const {
 // Délai de grâce après une coupure : une perte de réseau de quelques secondes
 // ne doit pas coûter la partie. Au-delà, le joueur est déclaré forfait.
 const DISCONNECT_GRACE_MS = Number(process.env.DISCONNECT_GRACE_MS || 30_000);
+
+// Préfixes exposés par l'API, y compris les alias historiques montés à la
+// racine pour les anciennes versions de l'application. Sert à appliquer la
+// limitation de débit sans compter les fichiers du build web.
+const API_PATH_SEGMENTS = new Set([
+  'api',
+  'health',
+  'auth',
+  'settings',
+  'stats',
+  'me',
+  'kyc',
+  'payments',
+  'wallet',
+  'tournaments',
+  'casino',
+  'football',
+  'promo',
+  'admin',
+  'internal',
+  'webhooks',
+  'games',
+  'payment',
+  'sandbox',
+]);
+
+function isRateLimitedApiPath(pathname) {
+  const first = String(pathname || '/').split('/')[1] || '';
+  return API_PATH_SEGMENTS.has(first);
+}
 
 /**
  * Construit l'application sans l'écouter (utilisable dans les tests).
@@ -80,6 +111,11 @@ async function buildServer(options = {}) {
     // Limitation de débit des routes /api. `false` la désactive, un objet
     // `{ windowMs, max }` la configure (tests et déploiements dédiés).
     rateLimit = undefined,
+    // Plafonds d'échecs (codes OTP faux, jeton admin invalide) : seules les
+    // tentatives ratées sont comptées. `false` désactive ces compteurs, un
+    // objet `{ windowMs, max }` les ajuste.
+    authRateLimit = undefined,
+    adminRateLimit = undefined,
     // Build Flutter web servi à la racine s'il existe (backend/public).
     webAppDir = process.env.WEB_APP_DIR ?? path.join(__dirname, 'public'),
   } = options;
@@ -158,6 +194,10 @@ async function buildServer(options = {}) {
   }
 
   const app = express();
+  // Ne jamais révéler la pile technologique dans les en-têtes HTTP.
+  app.disable('x-powered-by');
+  // En-têtes de sécurité communs (API, erreurs et build web).
+  app.use(createSecurityHeaders());
   // CORS d'abord : les en-têtes Access-Control-* doivent être posés avant les
   // routes (y compris les réponses d'erreur) et les préflights OPTIONS
   // reçoivent une réponse immédiate.
@@ -165,10 +205,16 @@ async function buildServer(options = {}) {
   app.use(cors.middleware);
   // Limitation de débit des appels API. Elle est posée avant les parseurs
   // JSON pour qu'un corps volumineux ne soit jamais analysé au-delà du quota.
-  // Les fichiers du build web (assets, CanvasKit) ne sont pas comptés.
+  // Les alias historiques montés à la racine (/auth, /wallet, /admin…) sont
+  // couverts eux aussi ; les fichiers du build web ne sont pas comptés.
   const apiRateLimit =
     rateLimit === false ? null : createRateLimiter(rateLimit ?? {});
-  if (apiRateLimit) app.use('/api', apiRateLimit);
+  if (apiRateLimit) {
+    app.use((req, res, next) => {
+      if (!isRateLimitedApiPath(req.path)) return next();
+      return apiRateLimit(req, res, next);
+    });
+  }
   // Webhooks opérateurs et pages publiques de paiement (retour, sandbox) :
   // montés AVANT le parseur JSON global pour conserver le corps brut
   // (signature HMAC) et rester accessibles même pendant une maintenance.
@@ -232,6 +278,8 @@ async function buildServer(options = {}) {
     ai: aiProxy,
     payments: paymentsProxy,
     paymentsServiceToken,
+    authRateLimit,
+    adminRateLimit,
   });
   app.use('/api', api);
   app.use('/', api);
@@ -330,6 +378,41 @@ async function buildServer(options = {}) {
     res.status(404).json({ success: false, error: 'Route inconnue', code: 'not_found' });
   });
 
+  // Erreurs survenues avant le routeur API (corps JSON trop volumineux ou
+  // illisible, par exemple) : réponse JSON sans pile d'appels ni HTML.
+  // eslint-disable-next-line no-unused-vars
+  app.use((error, req, res, next) => {
+    if (res.headersSent) return next(error);
+    res.setHeader('Cache-Control', 'no-store');
+    if (error?.type === 'entity.too.large') {
+      return res.status(413).json({
+        success: false,
+        error: 'Requête trop volumineuse',
+        code: 'payload_too_large',
+      });
+    }
+    if (error?.type === 'entity.parse.failed' || error?.status === 400) {
+      return res.status(400).json({
+        success: false,
+        error: 'Corps de requête JSON invalide',
+        code: 'invalid_json',
+      });
+    }
+    if (error?.status === 415) {
+      return res.status(415).json({
+        success: false,
+        error: 'Format de requête non pris en charge',
+        code: 'unsupported_media_type',
+      });
+    }
+    console.error('[serveur] erreur non gérée :', error);
+    return res.status(500).json({
+      success: false,
+      error: 'Erreur interne du serveur',
+      code: 'internal_error',
+    });
+  });
+
   const server = http.createServer(app);
   const io = new Server(server, {
     cors: {
@@ -375,6 +458,7 @@ async function buildServer(options = {}) {
     realtime.dispose();
     games.dispose();
     apiRateLimit?.dispose();
+    api.dispose?.();
     paymentsAggregator?.dispose();
   });
 

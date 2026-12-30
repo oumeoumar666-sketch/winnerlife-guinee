@@ -20,6 +20,8 @@ const {
   linkEmailHtml,
 } = require('./email');
 const { SakitooError } = require('./sakitoo');
+const { createFailureLimiter } = require('./rate_limit');
+const { safeSecretEquals } = require('./security');
 const {
   depositInstructions,
   publicPaymentConfig,
@@ -289,8 +291,102 @@ function createApi({
   // Jeton partagé avec le service Python (PAYMENTS_SERVICE_TOKEN) : protège
   // les routes internes /internal/payments/... appelées par l'agrégateur.
   paymentsServiceToken = null,
+  // Verrouillage des échecs d'authentification : `false` désactive les
+  // compteurs, un objet `{ windowMs, max }` les ajuste.
+  authRateLimit = undefined,
+  adminRateLimit = undefined,
 }) {
   const router = express.Router();
+
+  // Aucune réponse JSON de l'API (soldes, jetons, données personnelles) ne
+  // doit rester dans le cache d'un navigateur ou d'un proxy. Le routeur étant
+  // aussi monté à la racine pour les alias historiques, on cible uniquement
+  // les chemins d'API : les assets du build web gardent leur cache normal.
+  // (Même liste que API_PATH_SEGMENTS dans server.js.)
+  const API_ROOT_SEGMENTS = new Set([
+    'health',
+    'auth',
+    'settings',
+    'stats',
+    'me',
+    'kyc',
+    'payments',
+    'wallet',
+    'tournaments',
+    'casino',
+    'football',
+    'promo',
+    'admin',
+    'internal',
+    'webhooks',
+    'games',
+    'payment',
+    'sandbox',
+  ]);
+  const isApiRequest = (req) => {
+    const base = String(req.baseUrl || '');
+    if (base === '/api' || base.endsWith('/api')) return true;
+    const first = String(req.path || '/').split('/')[1] || '';
+    return API_ROOT_SEGMENTS.has(first);
+  };
+  router.use((req, res, next) => {
+    if (isApiRequest(req)) res.set('Cache-Control', 'no-store');
+    next();
+  });
+
+  // Plafonds d'échecs par adresse IP : un usage normal n'est jamais compté,
+  // seules les tentatives ratées (jeton admin invalide, code OTP faux)
+  // remplissent le compteur.
+  const adminFailures =
+    adminRateLimit === false
+      ? null
+      : createFailureLimiter({
+          windowMs: 15 * 60 * 1000,
+          max: 10,
+          ...(adminRateLimit ?? {}),
+        });
+  const authFailures =
+    authRateLimit === false
+      ? null
+      : createFailureLimiter({
+          windowMs: 10 * 60 * 1000,
+          max: 50,
+          ...(authRateLimit ?? {}),
+        });
+
+  const tooManyAttempts = (res, retryAfter, message) => {
+    if (retryAfter) res.setHeader('Retry-After', String(retryAfter));
+    return res.status(429).json({
+      success: false,
+      error: message,
+      code: 'too_many_attempts',
+    });
+  };
+
+  /** Refuse une vérification de code si cette IP a déjà échoué trop souvent. */
+  const guardAuthAttempts = (req, res, next) => {
+    if (!authFailures) return next();
+    const state = authFailures.check(req);
+    if (state.blocked) {
+      return tooManyAttempts(
+        res,
+        state.retryAfter,
+        'Trop de tentatives. Réessayez dans quelques minutes.',
+      );
+    }
+    return next();
+  };
+
+  /** Note un échec de code (seuls les codes faux sont comptés). */
+  const noteAuthFailure = (req, error) => {
+    if (!authFailures) return;
+    if (
+      error instanceof ApiError &&
+      (error.code === 'invalid_code' || error.code === 'too_many_attempts')
+    ) {
+      authFailures.fail(req);
+    }
+  };
 
   const announceAviator = (payload) => {
     if (typeof notifyAviator !== 'function') return;
@@ -353,13 +449,26 @@ function createApi({
         code: 'admin_disabled',
       });
     }
-    if (req.get('x-admin-token') !== adminToken) {
+    if (adminFailures) {
+      const state = adminFailures.check(req);
+      if (state.blocked) {
+        return tooManyAttempts(
+          res,
+          state.retryAfter,
+          'Trop de tentatives administrateur. Réessayez plus tard.',
+        );
+      }
+    }
+    const provided = String(req.get('x-admin-token') ?? '');
+    if (!safeSecretEquals(provided, adminToken)) {
+      adminFailures?.fail(req);
       return res.status(403).json({
         success: false,
         error: 'Jeton administrateur invalide',
         code: 'forbidden',
       });
     }
+    adminFailures?.reset(req);
     return next();
   };
 
@@ -631,7 +740,7 @@ function createApi({
     }
   });
 
-  router.post('/auth/verify-email-code', async (req, res, next) => {
+  router.post('/auth/verify-email-code', guardAuthAttempts, async (req, res, next) => {
     try {
       const result = await store.verifyEmailLoginCode(
         req.body?.email,
@@ -639,6 +748,7 @@ function createApi({
       );
       res.json({ success: true, ...result });
     } catch (error) {
+      noteAuthFailure(req, error);
       next(error);
     }
   });
@@ -1121,6 +1231,7 @@ function createApi({
 
   router.post(
     '/auth/email/link/verify-code',
+    guardAuthAttempts,
     requireAuth,
     async (req, res, next) => {
       try {
@@ -1141,6 +1252,7 @@ function createApi({
           email: result.email,
         });
       } catch (error) {
+        noteAuthFailure(req, error);
         return next(error);
       }
     },
@@ -1269,12 +1381,24 @@ function createApi({
     }
   });
 
-  router.post('/auth/verify-code', async (req, res, next) => {
+  router.post('/auth/verify-code', guardAuthAttempts, async (req, res, next) => {
     try {
       const result = await store.verifyLoginCode(req.body?.phone, req.body?.code);
       res.json({ success: true, ...result });
     } catch (error) {
+      noteAuthFailure(req, error);
       next(error);
+    }
+  });
+
+  // Déconnexion : révoque le jeton côté serveur (une copie volée devient
+  // inutilisable immédiatement), même si l'application a déjà effacé le sien.
+  router.post('/auth/logout', requireAuth, async (req, res, next) => {
+    try {
+      const result = await store.revokePlayerSessions(req.user.id);
+      return res.json({ success: true, revoked: result.revoked !== false });
+    } catch (error) {
+      return next(error);
     }
   });
 
@@ -2342,15 +2466,39 @@ function createApi({
     }
   });
 
+  // Seuls les types contrôlés à la soumission (signature réelle du fichier)
+  // peuvent être renvoyés. Le document est isolé (sandbox CSP, nosniff) pour
+  // qu'un contenu inattendu ne puisse jamais s'exécuter dans le navigateur.
+  const KYC_DOCUMENT_EXTENSIONS = new Map([
+    ['image/jpeg', 'jpg'],
+    ['image/png', 'png'],
+    ['image/webp', 'webp'],
+    ['application/pdf', 'pdf'],
+  ]);
+
   router.get('/admin/kyc/:id/document', requireAdmin, auditAdmin('kyc.document.view', 'kyc'), async (req, res, next) => {
     try {
       const document = await store.getKycDocument(req.params.id);
+      const mimeType = String(document.mimeType ?? '').toLowerCase();
+      const extension = KYC_DOCUMENT_EXTENSIONS.get(mimeType);
+      if (!extension) {
+        return res.status(415).json({
+          success: false,
+          error: 'Type de pièce justificative non pris en charge',
+          code: 'unsupported_kyc_document',
+        });
+      }
       await recordAudit(req, res, {
-        details: { mimeType: document.mimeType, bytes: document.data?.length ?? 0 },
+        details: { mimeType, bytes: document.data?.length ?? 0 },
       });
-      res.set('Content-Type', document.mimeType);
-      res.set('Content-Disposition', 'inline; filename="piece-identite"');
+      res.set('Content-Type', mimeType);
+      res.set(
+        'Content-Disposition',
+        `inline; filename="piece-identite.${extension}"`,
+      );
       res.set('Cache-Control', 'private, no-store');
+      res.set('X-Content-Type-Options', 'nosniff');
+      res.set('Content-Security-Policy', "default-src 'none'; sandbox");
       res.send(document.data);
     } catch (error) {
       next(error);
@@ -3541,6 +3689,11 @@ function createApi({
       code: 'internal_error',
     });
   });
+
+  router.dispose = () => {
+    adminFailures?.dispose();
+    authFailures?.dispose();
+  };
 
   return router;
 }
