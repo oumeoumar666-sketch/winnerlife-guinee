@@ -63,6 +63,7 @@ flutter_launcher_icons:
 flutter:
 
   assets:
+    - assets/competitions/
     - assets/games/
 
   # The following line ensures that the Material Icons font is

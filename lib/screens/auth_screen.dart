@@ -1,25 +1,40 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../api_service.dart';
 import '../routes.dart';
 import '../services/firebase_auth_client.dart';
 import '../services/server_settings.dart';
 import '../theme/app_theme.dart';
+import '../utils/formatters.dart';
 import '../widgets/server_dialog.dart';
 
 enum _FirebaseMode { signIn, signUp, reset }
 
-/// Connexion / inscription par e-mail avec mot de passe Firebase.
+/// Moyen de connexion affiché : téléphone (Sakitoo SMS) ou e-mail (Firebase).
+enum _AuthChannel { phone, firebase }
+
+/// Connexion / inscription par téléphone (code SMS Sakitoo) et, en repli,
+/// par e-mail avec mot de passe Firebase.
 ///
-/// C'est la seule connexion proposée par cet écran : la connexion par code
-/// OTP e-mail et l'onglet SMS ont été retirés. Le téléphone Mobile Money est
-/// collecté au KYC.
+/// Le numéro de téléphone sert d'identifiant de connexion : un numéro inconnu
+/// crée automatiquement le compte. L'e-mail et le téléphone peuvent ensuite
+/// être liés au compte depuis le profil. Aucune clé Sakitoo n'est embarquée
+/// dans l'application : le backend seul envoie et vérifie les codes.
 class AuthScreen extends StatefulWidget {
-  const AuthScreen({super.key, this.firebaseConfig});
+  const AuthScreen({
+    super.key,
+    this.firebaseConfig,
+    this.startInSignUp = false,
+  });
 
   /// Configuration injectée par les tests ou un aperçu. En production, la
   /// configuration vient de `/auth/config` et ce champ reste nul.
   final FirebasePublicConfig? firebaseConfig;
+
+  /// Ouvre directement le formulaire de création de compte (bouton
+  /// « Inscription » de la page démo) au lieu de la connexion.
+  final bool startInSignUp;
 
   @override
   State<AuthScreen> createState() => _AuthScreenState();
@@ -31,9 +46,25 @@ class _AuthScreenState extends State<AuthScreen> {
   final TextEditingController _confirmPasswordController =
       TextEditingController();
 
-  // Firebase Authentication : seule connexion de cet écran, activée quand
-  // /auth/config renvoie un projet configuré. Tant que la configuration n'est
-  // pas arrivée, l'écran affiche un indicateur au lieu d'un formulaire.
+  // Connexion par téléphone : Sakitoo SMS côté serveur.
+  final TextEditingController _phoneController = TextEditingController();
+  final TextEditingController _phoneCodeController = TextEditingController();
+
+  /// Code promo facultatif saisi à la création de compte. Il est appliqué
+  /// après l'ouverture de la session (le serveur seul décide du crédit).
+  final TextEditingController _promoController = TextEditingController();
+  bool _phoneLoginEnabled = false;
+  int _phoneCodeLength = 6;
+  _AuthChannel _channel = _AuthChannel.firebase;
+  bool _phoneBusy = false;
+  String? _phoneError;
+  String? _phoneMessage;
+  String? _phoneChallengeId;
+  String _sentPhone = '';
+
+  // Firebase Authentication (repli e-mail), activée quand /auth/config renvoie
+  // un projet configuré. Tant que la configuration n'est pas arrivée, l'écran
+  // affiche un indicateur au lieu d'un formulaire.
   FirebasePublicConfig? _firebaseConfig;
   FirebaseAuthClient? _firebaseClient;
   bool _configLoading = true;
@@ -47,10 +78,12 @@ class _AuthScreenState extends State<AuthScreen> {
   @override
   void initState() {
     super.initState();
+    if (widget.startInSignUp) _firebaseMode = _FirebaseMode.signUp;
     final override = widget.firebaseConfig;
     if (override != null) {
       _firebaseConfig = override;
       _firebaseClient = FirebaseAuthClient(config: override);
+      _channel = _AuthChannel.firebase;
       _configLoading = false;
     } else {
       _loadConfig();
@@ -62,26 +95,39 @@ class _AuthScreenState extends State<AuthScreen> {
     _emailController.dispose();
     _passwordController.dispose();
     _confirmPasswordController.dispose();
+    _phoneController.dispose();
+    _phoneCodeController.dispose();
+    _promoController.dispose();
     _firebaseClient?.close();
     super.dispose();
   }
 
   Future<void> _loadConfig() async {
+    Map<String, dynamic>? result;
+    try {
+      result = await ApiService.fetchAuthConfig();
+    } catch (_) {
+      result = null;
+    }
+    final configOk = result != null && result['success'] == true;
+    var phoneEnabled = false;
+    var codeLength = 6;
     FirebasePublicConfig? firebase;
     FirebaseAuthClient? client;
-    try {
-      final result = await ApiService.fetchAuthConfig();
-      if (result['success'] == true) {
-        try {
-          firebase = FirebasePublicConfig.tryFromAuthConfig(result);
-        } on FormatException {
-          firebase = null;
-        }
-        client = firebase == null ? null : FirebaseAuthClient(config: firebase);
+    if (configOk) {
+      final provider = result['phoneProvider'];
+      phoneEnabled =
+          result['phoneLoginEnabled'] == true && provider == 'sakitoo';
+      final rawLength = result['phoneCodeLength'];
+      if (rawLength is num && rawLength >= 4 && rawLength <= 8) {
+        codeLength = rawLength.toInt();
       }
-    } catch (_) {
-      firebase = null;
-      client = null;
+      try {
+        firebase = FirebasePublicConfig.tryFromAuthConfig(result);
+      } on FormatException {
+        firebase = null;
+      }
+      client = firebase == null ? null : FirebaseAuthClient(config: firebase);
     }
     if (!mounted) {
       client?.close();
@@ -89,12 +135,223 @@ class _AuthScreenState extends State<AuthScreen> {
     }
     setState(() {
       _configLoading = false;
+      _phoneLoginEnabled = phoneEnabled;
+      _phoneCodeLength = codeLength;
       if (!identical(firebase, _firebaseConfig)) {
         _firebaseClient?.close();
         _firebaseClient = client;
         _firebaseConfig = firebase;
         _firebaseError = null;
         _firebaseMessage = null;
+      }
+      if (phoneEnabled) {
+        _channel = _AuthChannel.phone;
+      } else if (firebase != null) {
+        _channel = _AuthChannel.firebase;
+      }
+    });
+  }
+
+  // ---------------------------------------------------------------------
+  // Connexion / inscription par téléphone (Sakitoo SMS)
+  // ---------------------------------------------------------------------
+
+  bool get _showPhone => _phoneLoginEnabled && _channel == _AuthChannel.phone;
+
+  String _formatApiError(
+    Map<String, dynamic> response, {
+    required String fallback,
+  }) {
+    final raw = response['error'];
+    var message = raw is String && raw.trim().isNotEmpty ? raw.trim() : fallback;
+    final attempts = response['attemptsLeft'];
+    if (response['code'] == 'invalid_code' && attempts is num) {
+      message = '$message Essais restants : ${attempts.toInt()}.';
+    }
+    final retry = response['retryAfter'];
+    final seconds = retry is num
+        ? retry.toInt()
+        : int.tryParse('${retry ?? ''}');
+    if (seconds != null && seconds > 0) {
+      final wait = seconds >= 60
+          ? '${(seconds / 60).ceil()} min'
+          : '$seconds s';
+      message = '$message (nouvelle tentative dans $wait)';
+    }
+    return message;
+  }
+
+  void _resetPhoneFlow() {
+    setState(() {
+      _phoneChallengeId = null;
+      _phoneCodeController.clear();
+      _phoneError = null;
+      _phoneMessage = null;
+    });
+  }
+
+  /// Applique le code promo saisi (s'il y en a un) une fois la session ouverte.
+  /// Renvoie le message à afficher, ou null si aucun code n'a été saisi.
+  Future<String?> _redeemPendingPromo() async {
+    final code = _promoController.text.trim();
+    if (code.isEmpty) return null;
+    Map<String, dynamic> result;
+    try {
+      result = await ApiService.redeemPromo(code);
+    } catch (_) {
+      result = const {
+        'success': false,
+        'error': 'Connexion au serveur impossible. Vérifiez votre réseau.',
+      };
+    }
+    if (result['success'] == true) {
+      final rawAmount = result['amountGNF'];
+      final amount = rawAmount is num
+          ? rawAmount.toInt()
+          : int.tryParse('${rawAmount ?? ''}');
+      return amount == null
+          ? 'Code promo appliqué.'
+          : 'Code promo appliqué : +${formatGnf(amount)} offerts.';
+    }
+    final rawError = result['error'];
+    final error = rawError is String && rawError.trim().isNotEmpty
+        ? rawError.trim()
+        : 'Code invalide ou expiré.';
+    return 'Code promo non appliqué : $error';
+  }
+
+  void _showAuthNotice(String message) {
+    if (message.isEmpty || !mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _requestPhoneCode() async {
+    if (_phoneBusy) return;
+    final input = _phoneController.text.trim();
+    if (input.isEmpty) {
+      setState(() {
+        _phoneError = 'Veuillez entrer votre numéro de téléphone';
+        _phoneMessage = null;
+      });
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _phoneBusy = true;
+      _phoneError = null;
+      _phoneMessage = null;
+    });
+
+    Map<String, dynamic> response;
+    try {
+      response = await ApiService.requestPhoneCode(input);
+    } catch (_) {
+      response = const {
+        'success': false,
+        'error': 'Connexion au serveur impossible. Vérifiez votre réseau.',
+      };
+    }
+    if (!mounted) return;
+    setState(() {
+      _phoneBusy = false;
+      if (response['success'] == true) {
+        final challengeId = response['challengeId'];
+        final sentPhone = response['phone'];
+        _phoneChallengeId = challengeId is String && challengeId.isNotEmpty
+            ? challengeId
+            : null;
+        _sentPhone = sentPhone is String && sentPhone.isNotEmpty
+            ? sentPhone
+            : input;
+        final rawLength = response['codeLength'];
+        if (rawLength is num && rawLength >= 4 && rawLength <= 8) {
+          _phoneCodeLength = rawLength.toInt();
+        }
+        _phoneCodeController.clear();
+        _phoneMessage = _phoneChallengeId == null
+            ? 'Code envoyé par SMS au $_sentPhone.'
+            : 'Code envoyé par SMS au $_sentPhone. Saisissez-le ci-dessous.';
+      } else {
+        _phoneError = _formatApiError(
+          response,
+          fallback: 'Impossible d’envoyer le code SMS. Réessayez.',
+        );
+      }
+    });
+  }
+
+  Future<void> _verifyPhoneCode() async {
+    if (_phoneBusy) return;
+    final challengeId = _phoneChallengeId;
+    if (challengeId == null) return;
+    final code = _phoneCodeController.text.trim();
+    if (!RegExp('^\\d{$_phoneCodeLength}\$').hasMatch(code)) {
+      setState(() {
+        _phoneError =
+            'Saisissez le code à $_phoneCodeLength chiffres reçu par SMS.';
+        _phoneMessage = null;
+      });
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _phoneBusy = true;
+      _phoneError = null;
+      _phoneMessage = null;
+    });
+
+    Map<String, dynamic> response;
+    try {
+      response = await ApiService.verifyPhoneCode(challengeId, code);
+    } catch (_) {
+      response = const {
+        'success': false,
+        'error': 'Connexion au serveur impossible. Vérifiez votre réseau.',
+      };
+    }
+    if (!mounted) return;
+    if (response['success'] == true) {
+      final isNewAccount = response['isNewAccount'] == true;
+      final rawBalance = response['balanceGNF'];
+      final balance = rawBalance is num ? rawBalance.toInt() : 0;
+      final promoNotice = await _redeemPendingPromo();
+      if (!mounted) return;
+      setState(() => _phoneBusy = false);
+      final notices = <String>[
+        if (isNewAccount && promoNotice == null && balance > 0)
+          'Bonus d’inscription : +${formatGnf(balance)} offerts.',
+        if (promoNotice != null) promoNotice,
+      ];
+      _showAuthNotice(notices.join(' '));
+      if (isNewAccount) {
+        // Nouveau compte : l'écran KYC prend le relais pour l'accueil.
+        Navigator.pushReplacementNamed(context, AppRoutes.kyc);
+      } else {
+        Navigator.pushNamedAndRemoveUntil(
+          context,
+          AppRoutes.home,
+          (route) => false,
+        );
+      }
+      return;
+    }
+    final codeError = response['code'];
+    setState(() {
+      _phoneBusy = false;
+      _phoneError = _formatApiError(
+        response,
+        fallback: 'Code incorrect. Réessayez ou demandez un nouveau code.',
+      );
+      if (codeError == 'code_expired' ||
+          codeError == 'code_already_used' ||
+          codeError == 'too_many_attempts' ||
+          codeError == 'challenge_not_found') {
+        // Défi consommé côté serveur : il faut demander un nouveau code.
+        _phoneChallengeId = null;
+        _phoneMessage = null;
+        _phoneCodeController.clear();
       }
     });
   }
@@ -226,6 +483,9 @@ class _AuthScreenState extends State<AuthScreen> {
       final session = await ApiService.loginWithFirebase(result.idToken);
       if (!mounted) return;
       if (session['success'] == true) {
+        final promoNotice = await _redeemPendingPromo();
+        if (!mounted) return;
+        if (promoNotice != null) _showAuthNotice(promoNotice);
         Navigator.pushReplacementNamed(context, AppRoutes.kyc);
         return;
       }
@@ -430,18 +690,180 @@ class _AuthScreenState extends State<AuthScreen> {
               : () => _setFirebaseMode(_FirebaseMode.signIn),
           child: const Text('Revenir à la connexion'),
         ),
+      if (_phoneLoginEnabled)
+        TextButton(
+          key: const Key('auth-switch-phone'),
+          onPressed: _firebaseBusy
+              ? null
+              : () => setState(() {
+                  _channel = _AuthChannel.phone;
+                  _firebaseError = null;
+                  _firebaseMessage = null;
+                }),
+          child: const Text('Se connecter par téléphone'),
+        ),
+    ];
+  }
+
+  List<Widget> _buildPhoneSection() {
+    final hasChallenge = _phoneChallengeId != null;
+    return [
+      const _FieldLabel('Numéro de téléphone'),
+      const SizedBox(height: 8),
+      TextField(
+        key: const Key('phone-number-field'),
+        controller: _phoneController,
+        enabled: !hasChallenge && !_phoneBusy,
+        keyboardType: TextInputType.phone,
+        textInputAction: TextInputAction.done,
+        autofillHints: const [AutofillHints.telephoneNumber],
+        inputFormatters: [
+          FilteringTextInputFormatter.allow(RegExp(r'[0-9+\s]')),
+          LengthLimitingTextInputFormatter(20),
+        ],
+        onSubmitted: (_) {
+          if (!_phoneBusy && !hasChallenge) _requestPhoneCode();
+        },
+        style: const TextStyle(
+          color: AppColors.cream,
+          fontSize: 16,
+          fontWeight: FontWeight.w700,
+          letterSpacing: 0.8,
+        ),
+        decoration: const InputDecoration(
+          hintText: '620 00 00 00',
+          prefixIcon: Icon(
+            Icons.phone_iphone_rounded,
+            color: AppColors.gold,
+            size: 20,
+          ),
+          helperText: 'Guinée (+224) · un numéro inconnu crée ton compte',
+          helperStyle: TextStyle(color: AppColors.muted, fontSize: 10.5),
+        ),
+      ),
+      if (!hasChallenge) ...[
+        const SizedBox(height: 16),
+        FilledButton(
+          key: const Key('phone-request-button'),
+          onPressed: _phoneBusy ? null : _requestPhoneCode,
+          child: _phoneBusy
+              ? const _ButtonSpinner()
+              : const Text('Recevoir le code par SMS'),
+        ),
+      ] else ...[
+        if (_phoneMessage != null) ...[
+          const SizedBox(height: 14),
+          KeyedSubtree(
+            key: const Key('phone-message'),
+            child: _BlockedNotice(message: _phoneMessage!),
+          ),
+        ],
+        const SizedBox(height: 14),
+        const _FieldLabel('Code reçu par SMS'),
+        const SizedBox(height: 8),
+        TextField(
+          key: const Key('phone-code-field'),
+          controller: _phoneCodeController,
+          enabled: !_phoneBusy,
+          keyboardType: TextInputType.number,
+          textInputAction: TextInputAction.done,
+          autofillHints: const [AutofillHints.oneTimeCode],
+          inputFormatters: [
+            FilteringTextInputFormatter.digitsOnly,
+            LengthLimitingTextInputFormatter(_phoneCodeLength),
+          ],
+          onSubmitted: (_) {
+            if (!_phoneBusy) _verifyPhoneCode();
+          },
+          style: const TextStyle(
+            color: AppColors.cream,
+            fontSize: 18,
+            fontWeight: FontWeight.w800,
+            letterSpacing: 4,
+          ),
+          decoration: InputDecoration(
+            hintText: '•' * _phoneCodeLength,
+            counterText: '',
+            prefixIcon: const Icon(
+              Icons.sms_outlined,
+              color: AppColors.gold,
+              size: 20,
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        FilledButton(
+          key: const Key('phone-verify-button'),
+          onPressed: _phoneBusy ? null : _verifyPhoneCode,
+          child: _phoneBusy
+              ? const _ButtonSpinner()
+              : const Text('Valider le code'),
+        ),
+        Wrap(
+          alignment: WrapAlignment.center,
+          spacing: 4,
+          children: [
+            TextButton(
+              key: const Key('phone-resend-button'),
+              onPressed: _phoneBusy ? null : _requestPhoneCode,
+              child: const Text('Renvoyer le code'),
+            ),
+            TextButton(
+              key: const Key('phone-change-button'),
+              onPressed: _phoneBusy ? null : _resetPhoneFlow,
+              child: const Text('Changer de numéro'),
+            ),
+          ],
+        ),
+      ],
+      if (_phoneError != null) ...[
+        const SizedBox(height: 12),
+        Text(
+          _phoneError!,
+          key: const Key('phone-error'),
+          textAlign: TextAlign.center,
+          style: const TextStyle(
+            color: AppColors.red,
+            fontSize: 12.5,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ],
+      if (_firebaseConfig != null) ...[
+        const SizedBox(height: 2),
+        TextButton(
+          key: const Key('auth-switch-email'),
+          onPressed: _phoneBusy
+              ? null
+              : () => setState(() {
+                  _channel = _AuthChannel.firebase;
+                  _phoneError = null;
+                  _phoneMessage = null;
+                }),
+          child: const Text('Se connecter par e-mail'),
+        ),
+      ],
     ];
   }
 
   String get _title {
+    if (_showPhone) {
+      return widget.startInSignUp ? 'Crée ton compte' : 'Bienvenue dans l’arène';
+    }
     if (_firebaseConfig != null) return _firebaseTitle;
     return 'Bienvenue dans l’arène';
   }
 
   String get _subtitle {
+    if (_showPhone) {
+      return widget.startInSignUp
+          ? 'Crée ton compte avec ton numéro de téléphone. Un code SMS '
+                'sécurisé te sera envoyé.'
+          : 'Connecte-toi avec ton numéro de téléphone. Un code SMS '
+                'sécurisé te sera envoyé.';
+    }
     if (_firebaseConfig != null) return _firebaseSubtitle;
-    return 'La connexion par e-mail est indisponible pour le moment. '
-        'Réessaie plus tard.';
+    return 'La connexion est indisponible pour le moment. Réessaie plus tard.';
   }
 
   @override
@@ -497,6 +919,16 @@ class _AuthScreenState extends State<AuthScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
+                      if (Navigator.of(context).canPop())
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: TextButton.icon(
+                            key: const Key('auth-back'),
+                            onPressed: () => Navigator.of(context).maybePop(),
+                            icon: const Icon(Icons.arrow_back_rounded, size: 16),
+                            label: const Text('Retour'),
+                          ),
+                        ),
                       Center(
                         child: Container(
                           width: 82,
@@ -597,6 +1029,8 @@ class _AuthScreenState extends State<AuthScreen> {
                                   ),
                                 ),
                               ),
+                            ] else if (_showPhone) ...[
+                              ..._buildPhoneSection(),
                             ] else if (_firebaseConfig != null) ...[
                               ..._buildFirebaseSection(),
                             ] else ...[
@@ -604,11 +1038,11 @@ class _AuthScreenState extends State<AuthScreen> {
                                 message: 'La connexion est indisponible pour le moment. Réessaie plus tard.',
                               ),
                             ],
-                            if (_firebaseMessage != null) ...[
+                            if (!_showPhone && _firebaseMessage != null) ...[
                               const SizedBox(height: 12),
                               _BlockedNotice(message: _firebaseMessage!),
                             ],
-                            if (_firebaseError != null) ...[
+                            if (!_showPhone && _firebaseError != null) ...[
                               const SizedBox(height: 12),
                               Text(
                                 _firebaseError!,

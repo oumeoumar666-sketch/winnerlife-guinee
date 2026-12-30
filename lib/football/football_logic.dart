@@ -24,6 +24,10 @@ const List<String> footballMarketOrder = [
   'totals',
   'handicap',
   'drawNoBet',
+  'btts',
+  'oddEven',
+  'firstHalfResult',
+  'goalsBands',
 ];
 
 /// Sports gérés par le module paris sportifs, dans l'ordre d'affichage.
@@ -75,6 +79,9 @@ double? _doubleOf(dynamic value) =>
 
 int _intOf(dynamic value, [int fallback = 0]) =>
     value is num && value.isFinite ? value.toInt() : fallback;
+
+int? _intOfOrNull(dynamic value) =>
+    value is num && value.isFinite ? value.toInt() : null;
 
 DateTime? _dateOf(dynamic value) {
   if (value is! String || value.isEmpty) return null;
@@ -288,6 +295,10 @@ class FootballMarkets {
     required this.totals,
     this.handicap = const FootballMarketOdds(enabled: false),
     this.drawNoBet = const FootballMarketOdds(enabled: false),
+    this.btts = const FootballMarketOdds(enabled: false),
+    this.oddEven = const FootballMarketOdds(enabled: false),
+    this.firstHalfResult = const FootballMarketOdds(enabled: false),
+    this.goalsBands = const FootballMarketOdds(enabled: false),
   });
 
   final FootballMarketOdds matchResult;
@@ -296,6 +307,18 @@ class FootballMarkets {
   final FootballMarketOdds handicap;
   final FootballMarketOdds drawNoBet;
 
+  /// « Les deux équipes marquent » (football uniquement).
+  final FootballMarketOdds btts;
+
+  /// Total de buts pair ou impair (football uniquement).
+  final FootballMarketOdds oddEven;
+
+  /// Résultat à la mi-temps (football uniquement).
+  final FootballMarketOdds firstHalfResult;
+
+  /// Tranches de buts : 0-1, 2-3, 4+ (football uniquement).
+  final FootballMarketOdds goalsBands;
+
   FootballMarketOdds forMarket(String market) {
     return switch (market) {
       'matchResult' => matchResult,
@@ -303,6 +326,10 @@ class FootballMarkets {
       'totals' => totals,
       'handicap' => handicap,
       'drawNoBet' => drawNoBet,
+      'btts' => btts,
+      'oddEven' => oddEven,
+      'firstHalfResult' => firstHalfResult,
+      'goalsBands' => goalsBands,
       _ => const FootballMarketOdds(enabled: false),
     };
   }
@@ -339,6 +366,20 @@ class FootballMarkets {
         'home',
         'away',
       ]),
+      btts: FootballMarketOdds.fromJson(map['btts'], const ['yes', 'no']),
+      oddEven: FootballMarketOdds.fromJson(map['oddEven'], const [
+        'odd',
+        'even',
+      ]),
+      firstHalfResult: FootballMarketOdds.fromJson(
+        map['firstHalfResult'],
+        const ['home', 'draw', 'away'],
+      ),
+      goalsBands: FootballMarketOdds.fromJson(map['goalsBands'], const [
+        'band0to1',
+        'band2to3',
+        'band4plus',
+      ]),
     );
   }
 }
@@ -358,7 +399,10 @@ class FootballMatch {
     required this.markets,
     this.sport = 'football',
     this.score,
+    this.halfTimeScore,
     this.live,
+    this.liveBettingEnabled = false,
+    this.cashoutEnabled = true,
     this.outcome,
     this.cancelReason,
     this.createdAt,
@@ -392,8 +436,17 @@ class FootballMatch {
   final FootballMarkets markets;
   final FootballScore? score;
 
+  /// Score officiel à la mi-temps (optionnel, fourni au règlement).
+  final FootballScore? halfTimeScore;
+
   /// Score et minute du direct (statut `live`), sinon `null`.
   final FootballLiveState? live;
+
+  /// Paris en direct ouverts par l'administration pour ce match.
+  final bool liveBettingEnabled;
+
+  /// Cashout autorisé par l'administration sur ce match (vrai par défaut).
+  final bool cashoutEnabled;
 
   /// `home`, `draw` ou `away` quand le match est réglé.
   final String? outcome;
@@ -413,9 +466,16 @@ class FootballMatch {
   /// score final une fois réglé.
   FootballScore? get displayScore => isLive ? live?.score : score;
 
+  /// Paris live ouverts : match en direct et interrupteur activé par le
+  /// serveur (les paris live sont suspendus au moindre changement de score).
+  bool get isLiveBettingOpen =>
+      status == 'live' && bettingOpen && liveBettingEnabled;
+
   /// Les paris ne sont possibles que si le serveur a ouvert le match et que
-  /// le coup d'envoi n'est pas encore passé.
+  /// le coup d'envoi n'est pas encore passé, ou en direct quand
+  /// l'administration a explicitement ouvert les paris live.
   bool isBettingOpenAt(DateTime now) {
+    if (status == 'live') return isLiveBettingOpen;
     if (!bettingOpen || status != 'open') return false;
     final start = startsAt;
     return start == null || now.isBefore(start);
@@ -448,7 +508,10 @@ class FootballMatch {
       markets: FootballMarkets.fromJson(map['markets']),
       sport: normalizeFootballSport(map['sport']),
       score: FootballScore.fromJson(map['score']),
+      halfTimeScore: FootballScore.fromJson(map['halfTimeScore']),
       live: FootballLiveState.fromJson(map['live']),
+      liveBettingEnabled: map['liveBettingEnabled'] == true,
+      cashoutEnabled: map['cashoutEnabled'] != false,
       outcome: outcomeRaw.isEmpty ? null : outcomeRaw,
       cancelReason: _stringOf(map['cancelReason']).isEmpty
           ? null
@@ -581,6 +644,8 @@ class FootballBet {
     required this.payoutGNF,
     required this.netGNF,
     required this.balanceAfterGNF,
+    this.isLive = false,
+    this.cashoutOfferGNF,
     this.createdAt,
     this.settledAt,
     this.match,
@@ -603,11 +668,21 @@ class FootballBet {
   final int stakeGNF;
   final int potentialPayoutGNF;
 
-  /// `pending`, `won`, `lost` ou `refunded`.
+  /// `pending`, `won`, `lost`, `refunded` ou `cashed_out` (encaissé avant la
+  /// fin du match via cashout).
   final String status;
   final int payoutGNF;
   final int netGNF;
   final int balanceAfterGNF;
+
+  /// Vrai si au moins une sélection a été placée alors que le match était en
+  /// direct.
+  final bool isLive;
+
+  /// Offre de cashout calculée par le serveur (GNF), uniquement pour un pari
+  /// encore en attente ; `null` sinon.
+  final int? cashoutOfferGNF;
+
   final DateTime? createdAt;
   final DateTime? settledAt;
   final FootballBetMatch? match;
@@ -620,6 +695,11 @@ class FootballBet {
   bool get isWon => status == 'won';
   bool get isLost => status == 'lost';
   bool get isRefunded => status == 'refunded';
+  bool get isCashedOut => status == 'cashed_out';
+
+  /// Le pari peut être encaissé (cashout) si le serveur propose un montant.
+  bool get canCashout =>
+      isPending && cashoutOfferGNF != null && cashoutOfferGNF! > 0;
 
   static FootballBet? fromJson(dynamic raw) {
     final map = footballMap(raw);
@@ -657,6 +737,8 @@ class FootballBet {
       payoutGNF: _intOf(map['payoutGNF']),
       netGNF: _intOf(map['netGNF']),
       balanceAfterGNF: _intOf(map['balanceAfterGNF']),
+      isLive: map['isLive'] == true,
+      cashoutOfferGNF: _intOfOrNull(map['cashoutOfferGNF']),
       createdAt: _dateOf(map['createdAt']),
       settledAt: _dateOf(map['settledAt']),
       match: FootballBetMatch.fromJson(map['match']),
@@ -695,6 +777,10 @@ String footballMarketLabel(String market, {String sport = 'football'}) {
     'totals' => isFootball ? 'Total de buts' : 'Total de points',
     'handicap' => 'Handicap',
     'drawNoBet' => 'Match nul remboursé',
+    'btts' => 'Les deux équipes marquent',
+    'oddEven' => 'Nombre de buts pair / impair',
+    'firstHalfResult' => 'Résultat à la mi-temps',
+    'goalsBands' => 'Tranches de buts',
     _ => market,
   };
 }
@@ -705,6 +791,7 @@ String footballBetStatusLabel(String status) {
     'won' => 'Gagné',
     'lost' => 'Perdu',
     'refunded' => 'Remboursé',
+    'cashed_out' => 'Encaissé (cashout)',
     _ => status,
   };
 }
@@ -783,6 +870,24 @@ String footballSelectionLabel({
   if (market == 'drawNoBet') {
     final team = selection == 'home' ? home : away;
     return 'Victoire $team (nul remboursé)';
+  }
+  if (market == 'btts') {
+    if (selection == 'yes') return 'Les deux équipes marquent : Oui';
+    if (selection == 'no') return 'Les deux équipes marquent : Non';
+  }
+  if (market == 'oddEven') {
+    if (selection == 'odd') return 'Nombre de buts : Impair';
+    if (selection == 'even') return 'Nombre de buts : Pair';
+  }
+  if (market == 'firstHalfResult') {
+    if (selection == 'home') return 'Mi-temps : Victoire $home';
+    if (selection == 'draw') return 'Mi-temps : Match nul';
+    if (selection == 'away') return 'Mi-temps : Victoire $away';
+  }
+  if (market == 'goalsBands') {
+    if (selection == 'band0to1') return '0 à 1 but';
+    if (selection == 'band2to3') return '2 à 3 buts';
+    if (selection == 'band4plus') return '4 buts ou plus';
   }
   return selection;
 }
@@ -940,6 +1045,10 @@ List<FootballMarketSection> footballMarketSections(FootballMatch match) {
       'totals' => const ['over', 'under'],
       'handicap' => const ['home', 'away'],
       'drawNoBet' => const ['home', 'away'],
+      'btts' => const ['yes', 'no'],
+      'oddEven' => const ['odd', 'even'],
+      'firstHalfResult' => const ['home', 'draw', 'away'],
+      'goalsBands' => const ['band0to1', 'band2to3', 'band4plus'],
       _ => const <String>[],
     };
     final marketLine = data.line;
@@ -1239,6 +1348,7 @@ const List<String> footballBetStatusFilters = [
   'won',
   'lost',
   'refunded',
+  'cashed_out',
 ];
 
 /// Libellé pluriel d'un filtre de statut de « Mes paris ».
@@ -1248,6 +1358,7 @@ String footballBetFilterLabel(String filter) {
     'won' => 'Gagnés',
     'lost' => 'Perdus',
     'refunded' => 'Remboursés',
+    'cashed_out' => 'Cashout',
     _ => 'Tous',
   };
 }
@@ -1271,6 +1382,7 @@ Map<String, int> footballBetStatusCounts(Iterable<FootballBet> bets) {
     'won': 0,
     'lost': 0,
     'refunded': 0,
+    'cashed_out': 0,
   };
   for (final bet in bets) {
     counts['all'] = counts['all']! + 1;

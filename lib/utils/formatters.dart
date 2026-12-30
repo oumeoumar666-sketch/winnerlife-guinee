@@ -43,6 +43,8 @@ String formatDateTime(String? iso) {
 String gameLabel(String? code) {
   return switch (code) {
     'chess' => 'Échecs',
+    'roulette' => 'Roulette',
+    'slots' => 'Machine à sous',
     null || '' => 'Jeu',
     _ => code,
   };
@@ -63,9 +65,14 @@ String transactionKindLabel(String? kind) {
     'deposit' => 'Dépôt Mobile Money',
     'withdrawal' => 'Retrait',
     'entry_fee' => 'Inscription tournoi',
+    'entry_refund' => 'Remboursement tournoi',
     'prize' => 'Gain de tournoi',
+    'tournament_prize' => 'Gain de tournoi',
     'casino_bet' => 'Pari casino',
     'football_bet' => 'Pari football',
+    'football_cashout' => 'Cashout football',
+    'signup_bonus' => 'Bonus d’inscription',
+    'promo_code' => 'Code promo',
     _ => 'Opération',
   };
 }

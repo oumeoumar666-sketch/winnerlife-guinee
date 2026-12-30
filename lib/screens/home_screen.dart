@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../api_service.dart';
+import '../football/competition_identity.dart';
 import '../football/football_combo_sheet.dart';
 import '../football/football_logic.dart';
 import '../football/football_match_screen.dart';
@@ -134,6 +135,10 @@ class _HomeScreenState extends State<HomeScreen> {
     await Navigator.pushNamed(context, AppRoutes.wallet, arguments: tab);
     if (!mounted) return;
     await _loadBalance();
+  }
+
+  void _openTournaments() {
+    Navigator.pushNamed(context, AppRoutes.tournaments);
   }
 
   void _openChessLobby() {
@@ -449,9 +454,8 @@ class _HomeScreenState extends State<HomeScreen> {
         .toList(growable: false);
     final footballEnabled = config.isGameEnabled('football');
     final slotsEnabled = config.isGameEnabled('slots');
-    final chessEnabled = config.isGameEnabled('chess');
     final tournamentsEnabled = config.isGameEnabled('tournaments');
-    final showTournamentBanner = chessEnabled && tournamentsEnabled;
+    final showTournamentBanner = tournamentsEnabled;
 
     return [
       _TopBar(name: name),
@@ -541,7 +545,7 @@ class _HomeScreenState extends State<HomeScreen> {
         const SizedBox(height: 28),
       ],
       if (showTournamentBanner) ...[
-        _TournamentBanner(onTap: _openChessLobby),
+        _TournamentBanner(onTap: _openTournaments),
         const SizedBox(height: 14),
       ],
       if (footballEnabled) ...[
@@ -968,20 +972,35 @@ class _WalletCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final compactFilled = FilledButton.styleFrom(
+      minimumSize: const Size(0, 36),
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      textStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+    );
+    final compactOutlined = OutlinedButton.styleFrom(
+      minimumSize: const Size(0, 36),
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      textStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+    );
     return Container(
+      key: const Key('home-wallet-card'),
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(28),
+        borderRadius: BorderRadius.circular(22),
         border: Border.all(color: AppColors.gold.withValues(alpha: 0.28)),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.35),
-            blurRadius: 28,
-            offset: const Offset(0, 14),
+            color: Colors.black.withValues(alpha: 0.3),
+            blurRadius: 18,
+            offset: const Offset(0, 8),
           ),
         ],
       ),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(27),
+        borderRadius: BorderRadius.circular(21),
         child: Stack(
           children: [
             const Positioned.fill(
@@ -990,12 +1009,12 @@ class _WalletCard extends StatelessWidget {
               ),
             ),
             Positioned(
-              right: -36,
-              top: -30,
-              bottom: -30,
-              width: 210,
+              right: -28,
+              top: -24,
+              bottom: -24,
+              width: 150,
               child: Opacity(
-                opacity: 0.2,
+                opacity: 0.14,
                 child: Image.asset(
                   'assets/games/roulette.jpg',
                   fit: BoxFit.cover,
@@ -1021,51 +1040,54 @@ class _WalletCard extends StatelessWidget {
               ),
             ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(
                     children: [
                       Container(
-                        width: 7,
-                        height: 7,
+                        width: 6,
+                        height: 6,
                         decoration: const BoxDecoration(
                           color: AppColors.gold,
                           shape: BoxShape.circle,
                         ),
                       ),
-                      const SizedBox(width: 8),
+                      const SizedBox(width: 6),
                       const Expanded(
                         child: Text(
                           'SOLDE DISPONIBLE',
                           style: TextStyle(
                             color: AppColors.muted,
-                            fontSize: 10,
+                            fontSize: 9.5,
                             fontWeight: FontWeight.w800,
-                            letterSpacing: 1.4,
+                            letterSpacing: 1.2,
                           ),
                         ),
                       ),
-                      IconButton(
-                        onPressed: onRefresh,
-                        tooltip: 'Rafraîchir le solde',
-                        visualDensity: VisualDensity.compact,
-                        icon: const Icon(
-                          Icons.refresh_rounded,
-                          color: AppColors.muted,
-                          size: 19,
+                      SizedBox(
+                        width: 28,
+                        height: 28,
+                        child: IconButton(
+                          onPressed: onRefresh,
+                          tooltip: 'Rafraîchir le solde',
+                          padding: EdgeInsets.zero,
+                          iconSize: 17,
+                          icon: const Icon(
+                            Icons.refresh_rounded,
+                            color: AppColors.muted,
+                          ),
                         ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 2),
                   if (loading && balance == null)
                     const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 10),
+                      padding: EdgeInsets.symmetric(vertical: 5),
                       child: SizedBox(
-                        width: 26,
-                        height: 26,
+                        width: 22,
+                        height: 22,
                         child: CircularProgressIndicator(strokeWidth: 2),
                       ),
                     )
@@ -1081,18 +1103,18 @@ class _WalletCard extends StatelessWidget {
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
                               color: AppColors.cream,
-                              fontSize: 38,
+                              fontSize: 26,
                               fontWeight: FontWeight.w900,
-                              letterSpacing: -1.6,
+                              letterSpacing: -1,
                             ),
                           ),
                         ),
-                        const SizedBox(width: 8),
+                        const SizedBox(width: 6),
                         const Text(
                           'GNF',
                           style: TextStyle(
                             color: AppColors.gold,
-                            fontSize: 13,
+                            fontSize: 11,
                             fontWeight: FontWeight.w800,
                             letterSpacing: 1,
                           ),
@@ -1107,46 +1129,27 @@ class _WalletCard extends StatelessWidget {
                         style: TextStyle(color: AppColors.red, fontSize: 11),
                       ),
                     ),
-                  const SizedBox(height: 18),
+                  const SizedBox(height: 8),
                   Row(
                     children: [
                       Expanded(
                         child: FilledButton.icon(
                           onPressed: onDeposit,
-                          icon: const Icon(Icons.add_rounded, size: 19),
+                          style: compactFilled,
+                          icon: const Icon(Icons.add_rounded, size: 16),
                           label: const Text('Déposer'),
                         ),
                       ),
-                      const SizedBox(width: 10),
+                      const SizedBox(width: 8),
                       Expanded(
                         child: OutlinedButton.icon(
                           onPressed: onWithdraw,
+                          style: compactOutlined,
                           icon: const Icon(
                             Icons.arrow_upward_rounded,
-                            size: 18,
+                            size: 15,
                           ),
                           label: const Text('Retirer'),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 14),
-                  const Row(
-                    children: [
-                      Icon(
-                        Icons.verified_user_outlined,
-                        color: AppColors.muted,
-                        size: 14,
-                      ),
-                      SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          'Dépôts et retraits Mobile Money validés par un opérateur.',
-                          style: TextStyle(
-                            color: AppColors.muted,
-                            fontSize: 10.5,
-                            height: 1.3,
-                          ),
                         ),
                       ),
                     ],
@@ -1271,7 +1274,7 @@ class _TournamentBanner extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Tournois d’échecs',
+                        'Tournois WinnerLife',
                         style: TextStyle(
                           color: Color(0xFF21180A),
                           fontSize: 16,
@@ -1281,7 +1284,8 @@ class _TournamentBanner extends StatelessWidget {
                       ),
                       SizedBox(height: 3),
                       Text(
-                        'Dans le salon Échecs : inscriptions et cagnotte en GNF.',
+                        'Échecs, roulette et machines à sous : inscriptions et '
+                        'cagnotte en GNF.',
                         style: TextStyle(
                           color: Color(0xB321180A),
                           fontSize: 11.5,
@@ -1727,6 +1731,7 @@ class _HomeMatchCard extends StatelessWidget {
         ? footballQuick1x2(match)
         : const [];
     final competition = match.competition?.trim();
+    final competitionInfo = competitionIdentityFor(competition);
     return Material(
       color: AppColors.surface,
       borderRadius: BorderRadius.circular(18),
@@ -1762,6 +1767,14 @@ class _HomeMatchCard extends StatelessWidget {
                         fontSize: 10,
                         fontWeight: FontWeight.w900,
                       ),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                  if (competitionInfo != null) ...[
+                    CompetitionEmblem(
+                      key: Key('home-competition-emblem-${match.id}'),
+                      identity: competitionInfo,
+                      size: 18,
                     ),
                     const SizedBox(width: 6),
                   ],

@@ -8,23 +8,39 @@ import 'game/online_chess_screen.dart';
 import 'routes.dart';
 import 'screens/auth_screen.dart';
 import 'screens/competition_screen.dart';
+import 'screens/demo_screen.dart';
 import 'screens/game_room_screen.dart';
+import 'screens/embedded_game_screen.dart';
 import 'screens/games_screen.dart';
-import 'screens/gdevelop_game_screen.dart';
 import 'screens/game_history_screen.dart';
 import 'screens/kyc_screen.dart';
 import 'screens/leaderboard_screen.dart';
+import 'screens/legal_screen.dart';
 import 'screens/main_navigation_screen.dart';
 import 'screens/settings_screen.dart';
 import 'screens/tournament_detail_screen.dart';
+import 'screens/tournaments_screen.dart';
 import 'screens/wallet_screen.dart';
 
 /// Table de navigation de l'application.
 class AppRouter {
   static Route<dynamic> onGenerateRoute(RouteSettings settings) {
     switch (settings.name) {
+      case AppRoutes.demo:
+        return _page(const DemoScreen(), settings);
+
       case AppRoutes.auth:
-        return _page(const AuthScreen(), settings);
+        // `arguments: true` (ou 'signUp') ouvre directement l'inscription.
+        final arguments = settings.arguments;
+        final startInSignUp = arguments == true || arguments == 'signUp';
+        return _page(AuthScreen(startInSignUp: startInSignUp), settings);
+
+      case AppRoutes.legal:
+        final arguments = settings.arguments;
+        final document = arguments is LegalDocument
+            ? arguments
+            : LegalDocument.mentions;
+        return _page(LegalScreen(document: document), settings);
 
       case AppRoutes.kyc:
         final arguments = settings.arguments;
@@ -46,6 +62,9 @@ class AppRouter {
 
       case AppRoutes.leaderboard:
         return _page(const LeaderboardScreen(), settings);
+
+      case AppRoutes.tournaments:
+        return _page(const TournamentsScreen(), settings);
 
       case AppRoutes.tournament:
         final id = settings.arguments;
@@ -102,9 +121,9 @@ class AppRouter {
 
       case AppRoutes.gdevelop:
         final args = settings.arguments;
-        if (args is GDevelopArgs) {
+        if (args is EmbeddedGameArgs) {
           return _page(
-            GDevelopGameScreen(gameTitle: args.title, gameUrl: args.url),
+            EmbeddedGameScreen(gameTitle: args.title, gameUrl: args.url),
             settings,
           );
         }

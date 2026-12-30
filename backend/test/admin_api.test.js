@@ -449,6 +449,185 @@ function suite(name, options) {
       assert.equal(verified.status, 200, JSON.stringify(verified.body));
       assert.equal(verified.body.kycStatus, 'verified');
     });
+
+    test('seul l’administrateur peut créer un tournoi', async () => {
+      const player = await registerUser(base, '623300007');
+      const payload = {
+        name: 'Tournoi interdit',
+        game: 'roulette',
+        format: 'knockout',
+        entryFeeGnf: 2000,
+        maxPlayers: 4,
+        rounds: 2,
+        moveTimeMs: 30000,
+        prizePoolGnf: 0,
+      };
+
+      const anonymous = await call(base, 'POST', '/api/admin/tournaments', {
+        body: payload,
+      });
+      assert.equal(anonymous.status, 403);
+      assert.equal(anonymous.body.code, 'forbidden');
+
+      const asPlayer = await call(base, 'POST', '/api/admin/tournaments', {
+        token: player.token,
+        body: payload,
+      });
+      assert.equal(asPlayer.status, 403);
+      assert.equal(asPlayer.body.code, 'forbidden');
+
+      const publicRoute = await call(base, 'POST', '/api/tournaments', {
+        token: player.token,
+        body: payload,
+      });
+      assert.equal(publicRoute.status, 404);
+
+      const before = await call(base, 'GET', '/api/tournaments');
+      assert.equal(before.status, 200);
+      assert.ok(
+        !before.body.tournaments.some((t) => t.name === 'Tournoi interdit'),
+        'aucun tournoi ne doit être créé sans jeton administrateur',
+      );
+
+      const created = await createTournament(base, {
+        name: 'Tournoi admin uniquement',
+        game: 'roulette',
+        entryFeeGnf: 2000,
+        maxPlayers: 4,
+      });
+      assert.equal(created.status, 201, JSON.stringify(created.body));
+      assert.equal(created.body.tournament.game, 'roulette');
+    });
+
+    test('inscription tournoi : débit unique, idempotence et conflit de clé', async () => {
+      const first = await createTournament(base, {
+        name: 'Tournoi idempotence A',
+        entryFeeGnf: 6000,
+        maxPlayers: 4,
+      });
+      const second = await createTournament(base, {
+        name: 'Tournoi idempotence B',
+        entryFeeGnf: 4000,
+        maxPlayers: 4,
+      });
+      assert.equal(first.status, 201, JSON.stringify(first.body));
+      assert.equal(second.status, 201, JSON.stringify(second.body));
+      const firstId = first.body.tournament.id;
+      const secondId = second.body.tournament.id;
+
+      const player = await fundedUser(base, '623300008', 20000);
+      const key = 'inscription-tournoi-cle-1';
+
+      const joined = await call(base, 'POST', `/api/tournaments/${firstId}/join`, {
+        token: player.token,
+        headers: { 'idempotency-key': key },
+        body: {},
+      });
+      assert.equal(joined.status, 200, JSON.stringify(joined.body));
+      assert.equal(joined.body.duplicated, false);
+      assert.equal(joined.body.newBalanceGNF, 14000);
+      assert.equal(joined.body.tournament.players, 1);
+      assert.equal(joined.body.tournament.prizePoolGNF, 6000);
+      assert.equal(joined.body.transaction.kind, 'entry_fee');
+      assert.equal(joined.body.transaction.amountGNF, -6000);
+      assert.equal(joined.body.transaction.reference, firstId);
+
+      const replay = await call(base, 'POST', `/api/tournaments/${firstId}/join`, {
+        token: player.token,
+        headers: { 'idempotency-key': key },
+        body: {},
+      });
+      assert.equal(replay.status, 200, JSON.stringify(replay.body));
+      assert.equal(replay.body.duplicated, true);
+      assert.equal(replay.body.newBalanceGNF, 14000);
+      assert.equal(replay.body.tournament.players, 1);
+      assert.equal(replay.body.tournament.prizePoolGNF, 6000);
+      assert.equal(replay.body.transaction.id, joined.body.transaction.id);
+
+      // La même clé ne peut pas servir à s'inscrire à un autre tournoi.
+      const otherTournament = await call(base, 'POST', `/api/tournaments/${secondId}/join`, {
+        token: player.token,
+        headers: { 'idempotency-key': key },
+        body: {},
+      });
+      assert.equal(otherTournament.status, 409);
+      assert.equal(otherTournament.body.code, 'idempotency_conflict');
+
+      // Ni à une autre nature d'opération (ici un dépôt).
+      const deposit = await call(base, 'POST', '/api/wallet/deposit', {
+        token: player.token,
+        headers: { 'idempotency-key': 'cle-depot-partagee' },
+        body: { amountGNF: 1000, operator: 'Orange Money', phoneNumber: '623300008' },
+      });
+      assert.equal(deposit.status, 200, JSON.stringify(deposit.body));
+      const otherKind = await call(base, 'POST', `/api/tournaments/${secondId}/join`, {
+        token: player.token,
+        headers: { 'idempotency-key': 'cle-depot-partagee' },
+        body: {},
+      });
+      assert.equal(otherKind.status, 409);
+      assert.equal(otherKind.body.code, 'idempotency_conflict');
+
+      const wallet = await call(base, 'GET', `/api/wallet/${player.userId}`, {
+        token: player.token,
+      });
+      assert.equal(wallet.status, 200);
+      assert.equal(wallet.body.balanceGNF, 14000);
+
+      const secondView = await call(base, 'GET', `/api/tournaments/${secondId}`);
+      assert.equal(secondView.status, 200);
+      assert.equal(secondView.body.tournament.players, 0);
+      assert.equal(secondView.body.tournament.prizePoolGNF, 0);
+
+      const history = await call(
+        base,
+        'GET',
+        `/api/wallet/${player.userId}/transactions`,
+        { token: player.token },
+      );
+      assert.equal(history.status, 200);
+      const entries = history.body.transactions.filter((tx) => tx.kind === 'entry_fee');
+      assert.equal(entries.length, 1);
+      assert.equal(entries[0].reference, firstId);
+      assert.equal(entries[0].amountGNF, -6000);
+    });
+
+    test('tournoi complet : inscription refusée sans débit', async () => {
+      const created = await createTournament(base, {
+        name: 'Tournoi complet',
+        entryFeeGnf: 3000,
+        maxPlayers: 2,
+      });
+      assert.equal(created.status, 201, JSON.stringify(created.body));
+      const tournamentId = created.body.tournament.id;
+      const first = await fundedUser(base, '623300009', 10000);
+      const second = await fundedUser(base, '623300010', 10000);
+      const late = await fundedUser(base, '623300011', 10000);
+
+      for (const player of [first, second]) {
+        const join = await call(base, 'POST', `/api/tournaments/${tournamentId}/join`, {
+          token: player.token,
+          body: {},
+        });
+        assert.equal(join.status, 200, JSON.stringify(join.body));
+        assert.equal(join.body.newBalanceGNF, 7000);
+      }
+
+      const full = await call(base, 'POST', `/api/tournaments/${tournamentId}/join`, {
+        token: late.token,
+        body: {},
+      });
+      assert.equal(full.status, 409);
+      assert.equal(full.body.code, 'tournament_full');
+
+      const wallet = await call(base, 'GET', `/api/wallet/${late.userId}`, {
+        token: late.token,
+      });
+      assert.equal(wallet.body.balanceGNF, 10000);
+      const view = await call(base, 'GET', `/api/tournaments/${tournamentId}`);
+      assert.equal(view.body.tournament.players, 2);
+      assert.equal(view.body.tournament.prizePoolGNF, 6000);
+    });
   });
 }
 

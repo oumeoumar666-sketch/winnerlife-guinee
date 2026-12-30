@@ -173,6 +173,92 @@ function suite(name, options) {
       assert.equal(betLine.status, 'completed');
     });
 
+    test('roulette : plusieurs paris réglés en un seul mouvement de portefeuille', async () => {
+      const user = await fundedUser(base, '623100003');
+      const bets = [
+        { betType: 'red', amountGNF: 1000 },
+        { betType: 'black', amountGNF: 1000 },
+        { betType: 'number', betValue: 0, amountGNF: 1000 },
+      ];
+      const first = await call(base, 'POST', '/api/casino/roulette/bet', {
+        token: user.token,
+        headers: { 'idempotency-key': 'roulette-multi-1' },
+        body: { bets },
+      });
+      assert.equal(first.status, 200, JSON.stringify(first.body));
+      assert.equal(first.body.success, true);
+      assert.equal(first.body.game, 'roulette');
+      assert.equal(first.body.betType, 'multiple');
+      assert.equal(first.body.stakeGNF, 3000);
+      assert.equal(first.body.bets.length, 3);
+      // Rouge + Noir se neutralisent sur un numéro non nul ; le 0 paie 36×.
+      const zero = first.body.number === 0;
+      const expectedPayout = zero ? 36000 : 2000;
+      assert.equal(first.body.payoutGNF, expectedPayout);
+      assert.equal(first.body.netGNF, expectedPayout - 3000);
+      assert.equal(first.body.newBalanceGNF, 100000 - 3000 + expectedPayout);
+      for (const settled of first.body.bets) {
+        if (settled.betType === 'red') {
+          assert.equal(settled.payoutGNF, !zero && first.body.color === 'red' ? 2000 : 0);
+        } else if (settled.betType === 'black') {
+          assert.equal(settled.payoutGNF, !zero && first.body.color === 'black' ? 2000 : 0);
+        } else {
+          assert.equal(settled.payoutGNF, zero ? 36000 : 0);
+        }
+      }
+
+      const wallet = await call(base, 'GET', `/api/wallet/${user.userId}`, {
+        token: user.token,
+      });
+      assert.equal(wallet.body.balanceGNF, first.body.newBalanceGNF);
+
+      const transactions = await call(
+        base,
+        'GET',
+        `/api/wallet/${user.userId}/transactions`,
+        { token: user.token },
+      );
+      const casinoLines = transactions.body.transactions.filter(
+        (transaction) => transaction.kind === 'casino_bet',
+      );
+      assert.equal(casinoLines.length, 1, 'un seul mouvement pour tout le tour');
+      assert.equal(casinoLines[0].amountGNF, expectedPayout - 3000);
+
+      const replay = await call(base, 'POST', '/api/casino/roulette/bet', {
+        token: user.token,
+        headers: { 'idempotency-key': 'roulette-multi-1' },
+        body: { bets },
+      });
+      assert.equal(replay.body.duplicated, true);
+      assert.equal(replay.body.number, first.body.number);
+      assert.equal(replay.body.payoutGNF, expectedPayout);
+      assert.equal(replay.body.newBalanceGNF, first.body.newBalanceGNF);
+    });
+
+    test('roulette : refuse un tour multiple vide ou au-delà du plafond', async () => {
+      const user = await fundedUser(base, '623100006');
+      const empty = await call(base, 'POST', '/api/casino/roulette/bet', {
+        token: user.token,
+        headers: { 'idempotency-key': 'roulette-multi-empty' },
+        body: { bets: [] },
+      });
+      assert.equal(empty.status, 400);
+      assert.equal(empty.body.code, 'invalid_bet');
+
+      const tooMuch = await call(base, 'POST', '/api/casino/roulette/bet', {
+        token: user.token,
+        headers: { 'idempotency-key': 'roulette-multi-max' },
+        body: {
+          bets: [
+            { betType: 'red', amountGNF: 300000 },
+            { betType: 'black', amountGNF: 300000 },
+          ],
+        },
+      });
+      assert.equal(tooMuch.status, 400);
+      assert.equal(tooMuch.body.code, 'invalid_bet');
+    });
+
     test('machine à sous : trois rouleaux, gain cohérent et solde à jour', async () => {
       const user = await fundedUser(base, '623100002');
       const spin = await call(base, 'POST', '/api/casino/slots/spin', {

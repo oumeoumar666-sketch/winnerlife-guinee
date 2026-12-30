@@ -33,8 +33,12 @@ void main() {
     expect(tournamentStatusLabel('open'), 'Inscriptions ouvertes');
     expect(tournamentStatusLabel('running'), 'En cours');
     expect(gameLabel('chess'), 'Échecs');
+    expect(gameLabel('roulette'), 'Roulette');
+    expect(gameLabel('slots'), 'Machine à sous');
     expect(gameLabel(null), 'Jeu');
     expect(transactionKindLabel('entry_fee'), 'Inscription tournoi');
+    expect(transactionKindLabel('entry_refund'), 'Remboursement tournoi');
+    expect(transactionKindLabel('tournament_prize'), 'Gain de tournoi');
     expect(transactionKindLabel('football_bet'), 'Pari football');
     expect(transactionStatusLabel('pending'), 'En attente');
   });

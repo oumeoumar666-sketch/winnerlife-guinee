@@ -26,9 +26,15 @@ echo.
 echo Pour l'essayer en local avec le backend local, utiliser build-web-local.bat.
 exit /b 0
 
+rem Copie d'abord dans backend\public.tmp : en cas d'echec ou d'interruption,
+rem backend\public (servi par le backend) n'est jamais supprime ou incomplet.
 :copy_to_backend
+echo Copie du build web vers backend\public...
+if exist "backend\public.tmp" rmdir /s /q "backend\public.tmp"
+robocopy "build\web" "backend\public.tmp" /E /NFL /NDL /NJH /NJS /NP /MT:8 /R:2 /W:2 >nul
+if errorlevel 8 exit /b 1
 if exist "backend\public" rmdir /s /q "backend\public"
-xcopy "build\web" "backend\public" /E /I /Y /Q >nul
+move /y "backend\public.tmp" "backend\public" >nul
 exit /b %errorlevel%
 
 :error

@@ -95,6 +95,58 @@ class _ProfileScreenState extends State<ProfileScreen> {
     await _load();
   }
 
+  Future<void> _openLinkEmail() async {
+    if (_linkedEmail.isNotEmpty) return;
+    final linked = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetContext) => Padding(
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.of(sheetContext).viewInsets.bottom,
+        ),
+        child: const _LinkEmailSheet(),
+      ),
+    );
+    if (!mounted || linked != true) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(content: Text('Adresse e-mail liée à votre compte.')),
+      );
+    await _load();
+  }
+
+  Future<void> _openLinkPhone() async {
+    if (_linkedPhoneRaw.isNotEmpty) return;
+    final raw = _profile?['phone'];
+    final initialPhone = raw is String ? raw : '';
+    final linked = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetContext) => Padding(
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.of(sheetContext).viewInsets.bottom,
+        ),
+        child: _LinkPhoneSheet(initialPhone: initialPhone),
+      ),
+    );
+    if (!mounted || linked != true) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(content: Text('Numéro de téléphone lié à votre compte.')),
+      );
+    await _load();
+  }
+
   Future<void> _copy(String label, String value) async {
     var copied = true;
     try {
@@ -122,7 +174,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
       builder: (dialogContext) => AlertDialog(
         title: const Text('Déconnexion'),
         content: const Text(
-          'Vous devrez recevoir un nouveau code par e-mail pour vous reconnecter.',
+          'Vous pourrez vous reconnecter avec votre téléphone (code SMS) ou '
+          'votre adresse e-mail.',
         ),
         actions: [
           TextButton(
@@ -139,9 +192,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
     if (confirmed != true) return;
     await ApiService.logout();
     if (!mounted) return;
+    // Après déconnexion, le visiteur retrouve la page démo publique.
     Navigator.pushNamedAndRemoveUntil(
       context,
-      AppRoutes.auth,
+      AppRoutes.demo,
       (route) => false,
     );
   }
@@ -171,6 +225,30 @@ class _ProfileScreenState extends State<ProfileScreen> {
     return raw.isEmpty ? 'E-mail non renseigné' : raw;
   }
 
+  /// Adresse e-mail réellement liée au compte (source : le serveur).
+  String get _linkedEmail {
+    final value = _profile?['email'];
+    return value is String ? value : '';
+  }
+
+  /// Numéro de téléphone lié au compte, distinct du téléphone KYC.
+  String get _linkedPhoneRaw {
+    final profile = _profile;
+    if (profile != null && profile.containsKey('linkedPhone')) {
+      final value = profile['linkedPhone'];
+      return value is String ? value : '';
+    }
+    // Ancienne réponse sans champ linkedPhone : le numéro affiché provenait
+    // du compte lié.
+    final value = profile?['phone'];
+    if (value is String && value.isNotEmpty) return value;
+    return '';
+  }
+
+  String _prettyPhone(String raw) {
+    if (raw.isEmpty) return '';
+    return raw.startsWith('+') ? raw : '+224 $raw';
+  }
   String get _rawUserId {
     final value = _profile?['userId'];
     return value is String && value.isNotEmpty
@@ -417,6 +495,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 const SizedBox(height: 16),
               ],
               _personalInfoCard(),
+              if (_profile != null) ...[
+                const SizedBox(height: 16),
+                _identifiersCard(),
+              ],
               const SizedBox(height: 16),
               _balanceCard(),
               const SizedBox(height: 16),
@@ -580,6 +662,72 @@ class _ProfileScreenState extends State<ProfileScreen> {
             label: 'Vérification',
             value: kycStatusLabel(_kycStatus),
           ),
+        ],
+      ),
+    );
+  }
+
+  Widget _identifiersCard() {
+    final email = _linkedEmail;
+    final phone = _linkedPhoneRaw;
+    final hasEmail = email.isNotEmpty;
+    final hasPhone = phone.isNotEmpty;
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Identifiants de connexion',
+            style: TextStyle(
+              color: AppColors.cream,
+              fontSize: 16,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            'Liez votre e-mail et votre téléphone pour vous connecter avec '
+            'l’un ou l’autre.',
+            style: TextStyle(color: AppColors.muted, fontSize: 11),
+          ),
+          const SizedBox(height: 14),
+          _IdentifierRow(
+            icon: Icons.mail_outline_rounded,
+            label: 'E-mail',
+            value: hasEmail ? email : 'Aucune adresse liée',
+            linked: hasEmail,
+          ),
+          if (!hasEmail) ...[
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              key: const Key('link-email-button'),
+              onPressed: _openLinkEmail,
+              icon: const Icon(Icons.add_link_rounded, size: 18),
+              label: const Text('Lier mon e-mail'),
+            ),
+          ],
+          const Divider(height: 26),
+          _IdentifierRow(
+            icon: Icons.phone_iphone_rounded,
+            label: 'Téléphone',
+            value: hasPhone ? _prettyPhone(phone) : 'Aucun numéro lié',
+            linked: hasPhone,
+          ),
+          if (!hasPhone) ...[
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              key: const Key('link-phone-button'),
+              onPressed: _openLinkPhone,
+              icon: const Icon(Icons.add_link_rounded, size: 18),
+              label: const Text('Lier mon téléphone'),
+            ),
+          ],
         ],
       ),
     );
@@ -1042,6 +1190,727 @@ class _MenuTile extends StatelessWidget {
         size: 20,
       ),
       onTap: onTap,
+    );
+  }
+}
+
+class _IdentifierRow extends StatelessWidget {
+  const _IdentifierRow({
+    required this.icon,
+    required this.label,
+    required this.value,
+    required this.linked,
+  });
+
+  final IconData icon;
+  final String label;
+  final String value;
+  final bool linked;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Icon(icon, color: AppColors.gold, size: 20),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                label,
+                style: const TextStyle(color: AppColors.muted, fontSize: 12),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                value,
+                style: TextStyle(
+                  color: linked ? AppColors.cream : AppColors.muted,
+                  fontWeight: linked ? FontWeight.w600 : FontWeight.w500,
+                ),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 8),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+          decoration: BoxDecoration(
+            color: linked
+                ? AppColors.green.withValues(alpha: 0.14)
+                : AppColors.gold.withValues(alpha: 0.10),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color: linked
+                  ? AppColors.green.withValues(alpha: 0.35)
+                  : AppColors.gold.withValues(alpha: 0.28),
+            ),
+          ),
+          child: Text(
+            linked ? 'Lié' : 'Non lié',
+            style: TextStyle(
+              color: linked ? AppColors.green : AppColors.gold,
+              fontSize: 10,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+const TextStyle _linkLabelStyle = TextStyle(
+  color: AppColors.cream,
+  fontSize: 12,
+  fontWeight: FontWeight.w800,
+  letterSpacing: 0.3,
+);
+
+const TextStyle _linkInputStyle = TextStyle(
+  color: AppColors.cream,
+  fontSize: 16,
+  fontWeight: FontWeight.w700,
+);
+
+const TextStyle _linkCodeStyle = TextStyle(
+  color: AppColors.cream,
+  fontSize: 18,
+  fontWeight: FontWeight.w800,
+  letterSpacing: 4,
+);
+
+const TextStyle _linkErrorStyle = TextStyle(
+  color: AppColors.red,
+  fontSize: 12.5,
+  fontWeight: FontWeight.w600,
+);
+
+String _formatLinkApiError(Map<String, dynamic> response, String fallback) {
+  final raw = response['error'];
+  var message = raw is String && raw.trim().isNotEmpty ? raw.trim() : fallback;
+  final attempts = response['attemptsLeft'];
+  if (response['code'] == 'invalid_code' && attempts is num) {
+    message = '$message Essais restants : ${attempts.toInt()}.';
+  }
+  final retry = response['retryAfter'];
+  final seconds = retry is num
+      ? retry.toInt()
+      : int.tryParse('${retry ?? ''}');
+  if (seconds != null && seconds > 0) {
+    final wait = seconds >= 60 ? '${(seconds / 60).ceil()} min' : '$seconds s';
+    message = '$message (nouvelle tentative dans $wait)';
+  }
+  return message;
+}
+
+class _LinkSheetHeader extends StatelessWidget {
+  const _LinkSheetHeader({required this.title, required this.subtitle});
+
+  final String title;
+  final String subtitle;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Center(
+          child: Container(
+            width: 42,
+            height: 4,
+            decoration: BoxDecoration(
+              color: AppColors.muted.withValues(alpha: 0.4),
+              borderRadius: BorderRadius.circular(4),
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                title,
+                style: const TextStyle(
+                  color: AppColors.cream,
+                  fontSize: 18,
+                  fontWeight: FontWeight.w900,
+                  letterSpacing: -0.4,
+                ),
+              ),
+            ),
+            IconButton(
+              tooltip: 'Fermer',
+              onPressed: () => Navigator.pop(context),
+              icon: const Icon(Icons.close_rounded, color: AppColors.muted),
+            ),
+          ],
+        ),
+        Text(
+          subtitle,
+          style: const TextStyle(
+            color: AppColors.muted,
+            fontSize: 12,
+            height: 1.4,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _LinkSheetNotice extends StatelessWidget {
+  const _LinkSheetNotice({required this.message});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppColors.gold.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppColors.gold.withValues(alpha: 0.30)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Icon(Icons.info_outline, color: AppColors.gold, size: 18),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Text(
+              message,
+              style: const TextStyle(
+                color: AppColors.cream,
+                fontSize: 12,
+                height: 1.4,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _LinkSpinner extends StatelessWidget {
+  const _LinkSpinner();
+
+  @override
+  Widget build(BuildContext context) {
+    return const SizedBox(
+      height: 18,
+      width: 18,
+      child: CircularProgressIndicator(
+        strokeWidth: 2,
+        color: Color(0xFF21180A),
+      ),
+    );
+  }
+}
+
+class _LinkEmailSheet extends StatefulWidget {
+  const _LinkEmailSheet();
+
+  @override
+  State<_LinkEmailSheet> createState() => _LinkEmailSheetState();
+}
+
+class _LinkEmailSheetState extends State<_LinkEmailSheet> {
+  final TextEditingController _emailController = TextEditingController();
+  final TextEditingController _codeController = TextEditingController();
+  bool _busy = false;
+  String _sentEmail = '';
+  String? _error;
+  String? _message;
+
+  @override
+  void dispose() {
+    _emailController.dispose();
+    _codeController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _send() async {
+    if (_busy) return;
+    final address = _emailController.text.trim();
+    if (address.isEmpty) {
+      setState(() {
+        _error = 'Veuillez entrer votre adresse e-mail';
+        _message = null;
+      });
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _busy = true;
+      _error = null;
+      _message = null;
+    });
+    Map<String, dynamic> response;
+    try {
+      response = await ApiService.requestEmailLinkCode(address);
+    } catch (_) {
+      response = const {
+        'success': false,
+        'error': 'Connexion au serveur impossible. Vérifiez votre réseau.',
+      };
+    }
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      if (response['success'] == true) {
+        final sent = response['email'];
+        _sentEmail = sent is String && sent.isNotEmpty ? sent : address;
+        _codeController.clear();
+        _message =
+            'Code envoyé à $_sentEmail. Vérifiez votre boîte de réception.';
+      } else {
+        _error = _formatLinkApiError(
+          response,
+          'Impossible d’envoyer le code par e-mail.',
+        );
+      }
+    });
+  }
+
+  Future<void> _verify() async {
+    if (_busy || _sentEmail.isEmpty) return;
+    final code = _codeController.text.trim();
+    if (!RegExp(r'^\d{6}$').hasMatch(code)) {
+      setState(() {
+        _error = 'Saisissez le code à 6 chiffres reçu par e-mail.';
+        _message = null;
+      });
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _busy = true;
+      _error = null;
+      _message = null;
+    });
+    Map<String, dynamic> response;
+    try {
+      response = await ApiService.verifyEmailLinkCode(_sentEmail, code);
+    } catch (_) {
+      response = const {
+        'success': false,
+        'error': 'Connexion au serveur impossible. Vérifiez votre réseau.',
+      };
+    }
+    if (!mounted) return;
+    if (response['success'] == true) {
+      Navigator.pop(context, true);
+      return;
+    }
+    setState(() {
+      _busy = false;
+      _error = _formatLinkApiError(response, 'Code incorrect ou expiré.');
+    });
+  }
+
+  void _reset() {
+    setState(() {
+      _sentEmail = '';
+      _codeController.clear();
+      _error = null;
+      _message = null;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final hasCode = _sentEmail.isNotEmpty;
+    return SafeArea(
+      top: false,
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(20, 10, 20, 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const _LinkSheetHeader(
+              title: 'Lier mon e-mail',
+              subtitle:
+                  'Cette adresse servira à vous connecter et à recevoir les '
+                  'notifications de votre compte.',
+            ),
+            const SizedBox(height: 16),
+            const Text('Adresse e-mail', style: _linkLabelStyle),
+            const SizedBox(height: 8),
+            TextField(
+              key: const Key('link-email-field'),
+              controller: _emailController,
+              enabled: !hasCode && !_busy,
+              keyboardType: TextInputType.emailAddress,
+              autocorrect: false,
+              enableSuggestions: false,
+              onSubmitted: (_) {
+                if (!hasCode && !_busy) _send();
+              },
+              style: _linkInputStyle,
+              decoration: const InputDecoration(
+                hintText: 'ton.nom@gmail.com',
+                prefixIcon: Icon(
+                  Icons.alternate_email,
+                  color: AppColors.gold,
+                  size: 20,
+                ),
+              ),
+            ),
+            if (!hasCode) ...[
+              const SizedBox(height: 16),
+              FilledButton(
+                key: const Key('link-email-send-button'),
+                onPressed: _busy ? null : _send,
+                child: _busy
+                    ? const _LinkSpinner()
+                    : const Text('Envoyer le code par e-mail'),
+              ),
+            ] else ...[
+              if (_message != null) ...[
+                const SizedBox(height: 14),
+                _LinkSheetNotice(message: _message!),
+              ],
+              const SizedBox(height: 14),
+              const Text('Code reçu par e-mail', style: _linkLabelStyle),
+              const SizedBox(height: 8),
+              TextField(
+                key: const Key('link-email-code-field'),
+                controller: _codeController,
+                enabled: !_busy,
+                keyboardType: TextInputType.number,
+                inputFormatters: [
+                  FilteringTextInputFormatter.digitsOnly,
+                  LengthLimitingTextInputFormatter(6),
+                ],
+                onSubmitted: (_) {
+                  if (!_busy) _verify();
+                },
+                style: _linkCodeStyle,
+                decoration: const InputDecoration(
+                  hintText: '••••••',
+                  counterText: '',
+                  prefixIcon: Icon(
+                    Icons.mark_email_read_outlined,
+                    color: AppColors.gold,
+                    size: 20,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+              FilledButton(
+                key: const Key('link-email-verify-button'),
+                onPressed: _busy ? null : _verify,
+                child: _busy
+                    ? const _LinkSpinner()
+                    : const Text('Valider et lier'),
+              ),
+              Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 4,
+                children: [
+                  TextButton(
+                    key: const Key('link-email-resend-button'),
+                    onPressed: _busy ? null : _send,
+                    child: const Text('Renvoyer le code'),
+                  ),
+                  TextButton(
+                    key: const Key('link-email-change-button'),
+                    onPressed: _busy ? null : _reset,
+                    child: const Text('Changer d’adresse'),
+                  ),
+                ],
+              ),
+            ],
+            if (_error != null) ...[
+              const SizedBox(height: 12),
+              Text(
+                _error!,
+                key: const Key('link-email-error'),
+                textAlign: TextAlign.center,
+                style: _linkErrorStyle,
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _LinkPhoneSheet extends StatefulWidget {
+  const _LinkPhoneSheet({this.initialPhone = ''});
+
+  final String initialPhone;
+
+  @override
+  State<_LinkPhoneSheet> createState() => _LinkPhoneSheetState();
+}
+
+class _LinkPhoneSheetState extends State<_LinkPhoneSheet> {
+  late final TextEditingController _phoneController;
+  final TextEditingController _codeController = TextEditingController();
+  bool _busy = false;
+  int _codeLength = 6;
+  String? _challengeId;
+  String _sentPhone = '';
+  String? _error;
+  String? _message;
+
+  @override
+  void initState() {
+    super.initState();
+    _phoneController = TextEditingController(text: widget.initialPhone);
+  }
+
+  @override
+  void dispose() {
+    _phoneController.dispose();
+    _codeController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _request() async {
+    if (_busy) return;
+    final input = _phoneController.text.trim();
+    if (input.isEmpty) {
+      setState(() {
+        _error = 'Veuillez entrer votre numéro de téléphone';
+        _message = null;
+      });
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _busy = true;
+      _error = null;
+      _message = null;
+    });
+    Map<String, dynamic> response;
+    try {
+      response = await ApiService.requestPhoneLinkCode(input);
+    } catch (_) {
+      response = const {
+        'success': false,
+        'error': 'Connexion au serveur impossible. Vérifiez votre réseau.',
+      };
+    }
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      final challengeId = response['challengeId'];
+      if (response['success'] == true &&
+          challengeId is String &&
+          challengeId.isNotEmpty) {
+        _challengeId = challengeId;
+        final sentPhone = response['phone'];
+        _sentPhone = sentPhone is String && sentPhone.isNotEmpty
+            ? sentPhone
+            : input;
+        final rawLength = response['codeLength'];
+        if (rawLength is num && rawLength >= 4 && rawLength <= 8) {
+          _codeLength = rawLength.toInt();
+        }
+        _codeController.clear();
+        _message =
+            'Code envoyé par SMS au $_sentPhone. Saisissez-le ci-dessous.';
+      } else if (response['success'] == true) {
+        _error = 'Réponse inattendue du serveur. Réessayez.';
+      } else {
+        _error = _formatLinkApiError(
+          response,
+          'Impossible d’envoyer le code SMS. Réessayez.',
+        );
+      }
+    });
+  }
+
+  Future<void> _verify() async {
+    if (_busy) return;
+    final challengeId = _challengeId;
+    if (challengeId == null) return;
+    final code = _codeController.text.trim();
+    if (!RegExp('^\\d{$_codeLength}\$').hasMatch(code)) {
+      setState(() {
+        _error = 'Saisissez le code à $_codeLength chiffres reçu par SMS.';
+        _message = null;
+      });
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _busy = true;
+      _error = null;
+      _message = null;
+    });
+    Map<String, dynamic> response;
+    try {
+      response = await ApiService.verifyPhoneLinkCode(challengeId, code);
+    } catch (_) {
+      response = const {
+        'success': false,
+        'error': 'Connexion au serveur impossible. Vérifiez votre réseau.',
+      };
+    }
+    if (!mounted) return;
+    if (response['success'] == true) {
+      Navigator.pop(context, true);
+      return;
+    }
+    final codeError = response['code'];
+    setState(() {
+      _busy = false;
+      _error = _formatLinkApiError(
+        response,
+        'Code incorrect. Réessayez ou demandez un nouveau code.',
+      );
+      if (codeError == 'code_expired' ||
+          codeError == 'code_already_used' ||
+          codeError == 'too_many_attempts' ||
+          codeError == 'challenge_not_found') {
+        _challengeId = null;
+        _message = null;
+        _codeController.clear();
+      }
+    });
+  }
+
+  void _reset() {
+    setState(() {
+      _challengeId = null;
+      _codeController.clear();
+      _error = null;
+      _message = null;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final hasChallenge = _challengeId != null;
+    return SafeArea(
+      top: false,
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(20, 10, 20, 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const _LinkSheetHeader(
+              title: 'Lier mon téléphone',
+              subtitle:
+                  'Ce numéro servira à vous connecter par code SMS et à '
+                  'sécuriser votre compte.',
+            ),
+            const SizedBox(height: 16),
+            const Text('Numéro de téléphone', style: _linkLabelStyle),
+            const SizedBox(height: 8),
+            TextField(
+              key: const Key('link-phone-field'),
+              controller: _phoneController,
+              enabled: !hasChallenge && !_busy,
+              keyboardType: TextInputType.phone,
+              inputFormatters: [
+                FilteringTextInputFormatter.allow(RegExp(r'[0-9+\s]')),
+                LengthLimitingTextInputFormatter(20),
+              ],
+              onSubmitted: (_) {
+                if (!hasChallenge && !_busy) _request();
+              },
+              style: _linkInputStyle,
+              decoration: const InputDecoration(
+                hintText: '620 00 00 00',
+                prefixIcon: Icon(
+                  Icons.phone_iphone_rounded,
+                  color: AppColors.gold,
+                  size: 20,
+                ),
+                helperText: 'Guinée (+224)',
+                helperStyle: TextStyle(color: AppColors.muted, fontSize: 10.5),
+              ),
+            ),
+            if (!hasChallenge) ...[
+              const SizedBox(height: 16),
+              FilledButton(
+                key: const Key('link-phone-send-button'),
+                onPressed: _busy ? null : _request,
+                child: _busy
+                    ? const _LinkSpinner()
+                    : const Text('Recevoir le code par SMS'),
+              ),
+            ] else ...[
+              if (_message != null) ...[
+                const SizedBox(height: 14),
+                _LinkSheetNotice(message: _message!),
+              ],
+              const SizedBox(height: 14),
+              const Text('Code reçu par SMS', style: _linkLabelStyle),
+              const SizedBox(height: 8),
+              TextField(
+                key: const Key('link-phone-code-field'),
+                controller: _codeController,
+                enabled: !_busy,
+                keyboardType: TextInputType.number,
+                inputFormatters: [
+                  FilteringTextInputFormatter.digitsOnly,
+                  LengthLimitingTextInputFormatter(_codeLength),
+                ],
+                onSubmitted: (_) {
+                  if (!_busy) _verify();
+                },
+                style: _linkCodeStyle,
+                decoration: InputDecoration(
+                  hintText: '•' * _codeLength,
+                  counterText: '',
+                  prefixIcon: const Icon(
+                    Icons.sms_outlined,
+                    color: AppColors.gold,
+                    size: 20,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+              FilledButton(
+                key: const Key('link-phone-verify-button'),
+                onPressed: _busy ? null : _verify,
+                child: _busy
+                    ? const _LinkSpinner()
+                    : const Text('Valider et lier'),
+              ),
+              Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 4,
+                children: [
+                  TextButton(
+                    key: const Key('link-phone-resend-button'),
+                    onPressed: _busy ? null : _request,
+                    child: const Text('Renvoyer le code'),
+                  ),
+                  TextButton(
+                    key: const Key('link-phone-change-button'),
+                    onPressed: _busy ? null : _reset,
+                    child: const Text('Changer de numéro'),
+                  ),
+                ],
+              ),
+            ],
+            if (_error != null) ...[
+              const SizedBox(height: 12),
+              Text(
+                _error!,
+                key: const Key('link-phone-error'),
+                textAlign: TextAlign.center,
+                style: _linkErrorStyle,
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 }

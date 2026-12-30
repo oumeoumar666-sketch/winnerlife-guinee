@@ -158,8 +158,8 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Amina Diallo'), findsOneWidget);
-      expect(find.text('amina@example.com'), findsOneWidget);
-      expect(find.text('+224 620000000'), findsOneWidget);
+      expect(find.text('amina@example.com'), findsWidgets);
+      expect(find.text('+224 620000000'), findsWidgets);
       expect(find.text('50 000 GNF'), findsWidgets);
       expect(find.text('Vérification en attente'), findsOneWidget);
       expect(find.text('Vérification en cours'), findsOneWidget);

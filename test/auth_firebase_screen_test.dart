@@ -10,11 +10,14 @@ const _config = FirebasePublicConfig(
   apiKey: 'cle-publique',
 );
 
-Future<void> pumpAuth(WidgetTester tester) async {
+Future<void> pumpAuth(WidgetTester tester, {bool startInSignUp = false}) async {
   await tester.pumpWidget(
     MaterialApp(
       theme: AppTheme.dark(),
-      home: const AuthScreen(firebaseConfig: _config),
+      home: AuthScreen(
+        firebaseConfig: _config,
+        startInSignUp: startInSignUp,
+      ),
     ),
   );
 }
@@ -60,6 +63,18 @@ void main() {
 
     await tapVisible(tester, find.text('Revenir à la connexion'));
     expect(find.text('Se connecter'), findsOneWidget);
+  });
+
+  testWidgets('startInSignUp ouvre directement le formulaire d’inscription', (
+    tester,
+  ) async {
+    await pumpAuth(tester, startInSignUp: true);
+
+    expect(find.text('Crée ton compte'), findsOneWidget);
+    expect(find.text('Créer mon compte'), findsOneWidget);
+    expect(find.text('Confirmer le mot de passe'), findsOneWidget);
+    expect(find.text('Déjà un compte ? Se connecter'), findsOneWidget);
+    expect(find.text('Mot de passe oublié ?'), findsNothing);
   });
 
   testWidgets('la connexion valide l’adresse avant tout appel réseau', (

@@ -26,7 +26,7 @@ const List<GameUniverse> gameUniverses = [
   GameUniverse(
     id: 'roulette',
     title: 'Roulette',
-    subtitle: 'Roulette européenne, gains instantanés',
+    subtitle: 'Tapis complet, jetons et roue européenne',
     asset: 'assets/games/roulette.jpg',
     badge: 'CASINO',
     accent: Color(0xFFE9C46A),

@@ -20,6 +20,12 @@ void main() {
     expect(find.text('Échecs'), findsWidgets);
     expect(find.text('Football'), findsOneWidget);
     expect(find.text('Paris sportifs'), findsOneWidget);
+    expect(find.text('Tournois'), findsOneWidget);
+    expect(find.text('Tournois WinnerLife'), findsOneWidget);
+    expect(find.byKey(const Key('games-tournaments')), findsOneWidget);
+    expect(find.text('Jeu vidéo 3D'), findsNothing);
+    expect(find.text('WinnerLife Football'), findsNothing);
+    expect(find.byKey(const Key('games-winner-football')), findsNothing);
     expect(find.text('Course F1'), findsNothing);
     expect(find.text('MotoGP'), findsNothing);
     expect(find.text('Dames en ligne'), findsNothing);

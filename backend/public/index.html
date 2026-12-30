@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="fr">
+<html lang="fr" class="no-js">
 <head>
   <!--
     If you are serving your web app in a path other than the root, change the
@@ -19,8 +19,33 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
-  <meta name="description" content="WinnerLife Guinée : casino, échecs en ligne et tournois en GNF.">
+  <meta name="description" content="WinnerLife Guinée : paris sportifs, casino en ligne, échecs et tournois en GNF. Plateforme réservée aux personnes majeures (+18 ans).">
+  <meta name="robots" content="index, follow">
+  <meta name="application-name" content="WinnerLife">
   <meta name="theme-color" content="#0A0711">
+
+  <!-- URL canonique provisoire (hébergement Firebase). À remplacer par le nom
+       de domaine définitif le jour venu, dans index.html, robots.txt,
+       sitemap.xml et les pages légales statiques. -->
+  <link rel="canonical" href="https://winnerlife-app.web.app/">
+
+  <!-- Aperçu du lien lors d'un partage (WhatsApp, Facebook, X, Telegram…) -->
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="WinnerLife">
+  <meta property="og:locale" content="fr_FR">
+  <meta property="og:title" content="WinnerLife Guinée — Paris sportifs, casino et tournois en GNF">
+  <meta property="og:description" content="Paris sportifs, casino en ligne, échecs et tournois en francs guinéens. Réservé aux personnes majeures (+18 ans).">
+  <meta property="og:url" content="https://winnerlife-app.web.app/">
+  <meta property="og:image" content="https://winnerlife-app.web.app/og-image.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="WinnerLife Guinée — plateforme de jeux et paris en GNF, réservée aux +18 ans">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="WinnerLife Guinée — Paris sportifs, casino et tournois en GNF">
+  <meta name="twitter:description" content="Paris sportifs, casino en ligne, échecs et tournois en francs guinéens. Réservé aux personnes majeures (+18 ans).">
+  <meta name="twitter:image" content="https://winnerlife-app.web.app/og-image.png">
+  <meta name="twitter:image:alt" content="WinnerLife Guinée — plateforme de jeux et paris en GNF, réservée aux +18 ans">
 
   <!-- iOS meta tags & icons -->
   <meta name="mobile-web-app-capable" content="yes">
@@ -32,9 +57,15 @@
   <!-- Favicon -->
   <link rel="icon" type="image/png" href="favicon.png"/>
 
-  <title>WinnerLife</title>
+  <title>WinnerLife Guinée — Paris sportifs, casino et tournois en GNF</title>
   <link rel="manifest" href="manifest.json">
 
+  <script>
+    // Retire la classe « no-js » dès que JavaScript est actif. Sans JS
+    // (robots, aperçus, navigateur sans script), la page affiche la
+    // présentation lisible du bloc <noscript> au lieu de l'écran de chargement.
+    document.documentElement.classList.remove('no-js');
+  </script>
   <style>
     html, body {
       margin: 0;
@@ -52,7 +83,9 @@
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      gap: 14px;
+      gap: 12px;
+      padding: 24px;
+      text-align: center;
       background: radial-gradient(circle at 50% 35%, #1E1430 0%, #0A0711 70%);
     }
     #wl-splash img {
@@ -67,9 +100,64 @@
       font-size: 20px;
       color: #E9C46A;
     }
+    .wl-splash-spinner {
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      border: 2px solid rgba(233, 196, 106, 0.25);
+      border-top-color: #E9C46A;
+      animation: wl-spin 0.9s linear infinite;
+    }
+    @keyframes wl-spin {
+      to { transform: rotate(360deg); }
+    }
     .wl-splash-subtitle {
       font-size: 13px;
       color: #A79FB8;
+    }
+    .wl-splash-age {
+      font-size: 10.5px;
+      color: #E9C46A;
+      font-weight: 700;
+      letter-spacing: 1px;
+    }
+    .wl-noscript {
+      display: none;
+    }
+    .no-js #wl-splash {
+      display: none;
+    }
+    .no-js .wl-noscript {
+      display: block;
+      max-width: 680px;
+      margin: 0 auto;
+      padding: 40px 22px 56px;
+      line-height: 1.55;
+    }
+    .wl-noscript h1 {
+      color: #E9C46A;
+      font-size: 26px;
+      letter-spacing: -0.5px;
+      line-height: 1.2;
+    }
+    .wl-noscript p,
+    .wl-noscript li {
+      color: #E7E0D2;
+      font-size: 15px;
+    }
+    .wl-noscript a {
+      color: #E9C46A;
+    }
+    .wl-noscript ul {
+      padding-left: 20px;
+    }
+    .wl-noscript .wl-noscript-note {
+      color: #A79FB8;
+      font-size: 12px;
+      margin-top: 28px;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .wl-splash-spinner { animation: none; }
     }
   </style>
 </head>
@@ -79,8 +167,40 @@
   <div id="wl-splash" aria-hidden="true">
     <img src="icons/Icon-192.png" alt="">
     <div class="wl-splash-title">WINNERLIFE</div>
-    <div class="wl-splash-subtitle">Chargement de la plateforme…</div>
+    <div class="wl-splash-spinner" aria-hidden="true"></div>
+    <div class="wl-splash-subtitle">Paris sportifs · Casino · Tournois en GNF</div>
+    <div class="wl-splash-age">RÉSERVÉ AUX +18 ANS</div>
   </div>
+  <noscript>
+    <div class="wl-noscript">
+      <h1>WinnerLife Guinée — paris sportifs, casino et tournois en GNF</h1>
+      <p>
+        WinnerLife est une plateforme guinéenne de paris sportifs, de casino en
+        ligne, d’échecs et de tournois en francs guinéens (GNF). Les dépôts et
+        retraits s’effectuent par Mobile Money (Orange Money, MTN MoMo).
+      </p>
+      <p>
+        L’application interactive nécessite JavaScript. Active JavaScript dans
+        ton navigateur ou ouvre WinnerLife dans Chrome, Safari ou Firefox pour
+        accéder à la plateforme.
+      </p>
+      <p>
+        <strong>Réservé aux personnes majeures (+18 ans).</strong> Jouer
+        comporte des risques : endettement, isolement, dépendance.
+      </p>
+      <p><strong>Informations légales</strong></p>
+      <ul>
+        <li><a href="mentions-legales.html">Mentions légales</a></li>
+        <li><a href="conditions-utilisation.html">Conditions d’utilisation</a></li>
+        <li><a href="politique-confidentialite.html">Politique de confidentialité</a></li>
+        <li><a href="jeu-responsable.html">Jeu responsable</a></li>
+      </ul>
+      <p class="wl-noscript-note">
+        WinnerLife — plateforme en cours de lancement en République de Guinée.
+        Immatriculation (RCCM / NIF) en cours de finalisation.
+      </p>
+    </div>
+  </noscript>
   <script>
     window.addEventListener('flutter-first-frame', function () {
       var splash = document.getElementById('wl-splash');

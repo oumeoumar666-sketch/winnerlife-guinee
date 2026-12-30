@@ -109,6 +109,122 @@ test('roulette : refuse les paris et les mises invalides', () => {
   );
 });
 
+test('roulette : plusieurs paris sur le tapis partagent le même tirage', () => {
+  const result = casino.playRoulette(
+    {
+      bets: [
+        { betType: 'number', betValue: 17, amountGNF: 1000 },
+        { betType: 'red', amountGNF: 500 },
+        { betType: 'black', amountGNF: 500 },
+        { betType: 'dozen', betValue: 2, amountGNF: 1000 },
+        { betType: 'column', betValue: 2, amountGNF: 500 },
+      ],
+    },
+    { draw: () => 17 },
+  );
+  assert.equal(result.number, 17);
+  assert.equal(result.color, 'black');
+  assert.equal(result.betType, 'multiple');
+  assert.equal(result.betValue, null);
+  assert.equal(result.multiplier, null);
+  assert.equal(result.stakeGNF, 3500);
+  assert.equal(result.bets.length, 5);
+  // 17 est noir, dans la 2e douzaine et la 2e colonne ; rouge perd.
+  assert.deepEqual(
+    result.bets.map((bet) => bet.payoutGNF),
+    [36000, 0, 1000, 3000, 1500],
+  );
+  assert.equal(result.bets[0].multiplier, 36);
+  assert.equal(result.bets[1].won, false);
+  assert.equal(result.payoutGNF, 41500);
+  assert.equal(result.netGNF, 38000);
+  assert.equal(result.won, true);
+});
+
+test('roulette : un tour multiple perdant ne rend rien', () => {
+  const result = casino.playRoulette(
+    {
+      bets: [
+        { betType: 'red', amountGNF: 1000 },
+        { betType: 'even', amountGNF: 1000 },
+        { betType: 'number', betValue: 17, amountGNF: 1000 },
+      ],
+    },
+    { draw: () => 3 },
+  );
+  // 3 est rouge et impair : seul le pari rouge est payé.
+  assert.equal(result.color, 'red');
+  assert.equal(result.stakeGNF, 3000);
+  assert.equal(result.payoutGNF, 2000);
+  assert.equal(result.netGNF, -1000);
+  assert.deepEqual(
+    result.bets.map((bet) => bet.won),
+    [true, false, false],
+  );
+});
+
+test('roulette : fusionne deux mises sur le même emplacement', () => {
+  const result = casino.playRoulette(
+    {
+      bets: [
+        { betType: 'red', amountGNF: 1000 },
+        { betType: 'red', amountGNF: 500 },
+      ],
+    },
+    { draw: () => 1 },
+  );
+  assert.equal(result.bets.length, 1);
+  assert.equal(result.betType, 'red');
+  assert.equal(result.stakeGNF, 1500);
+  assert.equal(result.payoutGNF, 3000);
+});
+
+test('roulette : refuse les tours multiples invalides', () => {
+  assert.throws(
+    () => casino.playRoulette({ bets: [] }, { draw: () => 1 }),
+    (error) => error.code === 'invalid_bet',
+  );
+  assert.throws(
+    () =>
+      casino.playRoulette(
+        {
+          bets: Array.from({ length: casino.MAX_ROULETTE_BETS + 1 }, () => ({
+            betType: 'red',
+            amountGNF: 100,
+          })),
+        },
+        { draw: () => 1 },
+      ),
+    (error) => error.code === 'invalid_bet',
+  );
+  assert.throws(
+    () =>
+      casino.playRoulette(
+        {
+          bets: [
+            { betType: 'red', amountGNF: 300000 },
+            { betType: 'black', amountGNF: 300000 },
+          ],
+        },
+        { draw: () => 1 },
+      ),
+    (error) => error.code === 'invalid_bet',
+  );
+  assert.throws(
+    () =>
+      casino.playRoulette(
+        {
+          bets: [
+            { betType: 'red', amountGNF: 1000 },
+            { betType: 'number', betValue: 40, amountGNF: 1000 },
+          ],
+        },
+        { draw: () => 1 },
+      ),
+    (error) => error.code === 'invalid_bet',
+  );
+});
+
 test('machine à sous : trois symboles identiques', () => {
   const seven = casino.playSlots(
     { amountGNF: 1000 },

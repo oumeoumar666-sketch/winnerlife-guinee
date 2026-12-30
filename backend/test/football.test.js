@@ -626,4 +626,56 @@ describe('football — stockage mémoire sur horloge simulée', () => {
       (error) => error.code === 'match_closed',
     );
   });
+
+  test('un match réglé sort de « Terminés » après 24 heures, sans être effacé', async () => {
+    let now = 1_700_000_000_000;
+    const store = new MemoryStore({ clock: () => now, seed: false });
+    const match = await store.createFootballMatch(matchInput());
+    await store.settleFootballMatch(match.id, { homeGoals: 2, awayGoals: 1 });
+
+    // Immédiatement après le règlement, le match est dans « Terminés ».
+    assert.deepEqual(
+      (await store.listFootballMatches({ status: 'settled' })).map(
+        (entry) => entry.id,
+      ),
+      [match.id],
+    );
+
+    // 1 ms avant l'échéance de 24 h, il y figure encore.
+    now += football.FOOTBALL_SETTLED_VISIBLE_MS - 1;
+    assert.deepEqual(
+      (await store.listFootballMatches({ status: 'settled' })).map(
+        (entry) => entry.id,
+      ),
+      [match.id],
+    );
+
+    // À 24 h pile, il sort automatiquement de la liste publique « Terminés ».
+    now += 1;
+    assert.deepEqual(
+      await store.listFootballMatches({ status: 'settled' }),
+      [],
+    );
+    assert.deepEqual(
+      await store.listFootballMatches({
+        status: 'settled',
+        sport: 'football',
+      }),
+      [],
+    );
+
+    // Le match reste consultable : fiche, liste complète, historique admin et
+    // paris du joueur ne sont pas supprimés.
+    assert.equal((await store.getFootballMatch(match.id)).status, 'settled');
+    assert.equal((await store.listFootballMatches({ status: 'all' })).length, 1);
+    assert.deepEqual(
+      (
+        await store.listFootballMatches({
+          status: 'settled',
+          includeArchivedSettled: true,
+        })
+      ).map((entry) => entry.id),
+      [match.id],
+    );
+  });
 });

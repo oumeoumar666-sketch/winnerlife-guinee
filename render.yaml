@@ -1,9 +1,15 @@
-# Déploiement Render de WinnerLife (Blueprint) : backend Node, service IA et
-# service de paiements.
+# Déploiement Render de WinnerLife (Blueprint) : backend Node (qui embarque
+# désormais l'agrégateur de paiements interne) et service IA.
 #
 # Ce fichier est un « Blueprint » Render : dans le tableau de bord, choisir
 # New → Blueprint, connecter le dépôt, puis appliquer. Chaque service déclare
-# son rootDir (`backend`, `ai`, `payments`).
+# son rootDir (`backend`, `ai`).
+#
+# L'agrégateur de paiements (Orange Money / MTN MoMo en direct) vit dans le
+# backend Node `winnerlife-guin-e-2` : aucune instance Render dédiée ni
+# commission d'agrégateur tiers. Le service Python historique `payments/`
+# n'est plus déclaré ici ; il reste utilisable en option (définir alors
+# PAYMENTS_SERVICE_URL, qui reprend la priorité).
 #
 # Après le déploiement, vérifier :
 #   curl https://<service>.onrender.com/api/health
@@ -62,8 +68,31 @@ services:
       # variables SMS restent présentes pour un retour temporaire.
       - key: SMS_LOGIN_ENABLED
         value: "0"
+      # --- Connexion / inscription par téléphone : Sakitoo SMS ---------------
+      # La clé API Sakitoo (sk_live_… ou sk_test_…) se saisit UNIQUEMENT dans
+      # le tableau de bord Render (sync: false) : jamais dans l'application,
+      # le dépôt ou le build web. Sans clé, /api/auth/phone/* répond 503
+      # sms_unavailable et la connexion e-mail/Firebase reste le repli.
+      # SAKITOO_LOGIN_ENABLED=0 désactive la connexion téléphone même si la
+      # clé est renseignée.
+      - key: SAKITOO_API_KEY
+        sync: false
+      - key: SAKITOO_LOGIN_ENABLED
+        value: "1"
+      - key: SAKITOO_APP_NAME
+        value: WinnerLife
+      - key: SAKITOO_TIMEOUT_MS
+        value: "10000"
+      # Optionnels : nom d'expéditeur validé chez Sakitoo et modèle de SMS
+      # devant contenir {CODE} (ex. « WinnerLife: votre code est {CODE} »).
+      - key: SAKITOO_SENDER_NAME
+        sync: false
+      - key: SAKITOO_TEMPLATE
+        sync: false
       # --- Connexion par e-mail -------------------------------------------
       # Fournisseur à choisir : brevo ou resend (API HTTPS, compatible Render).
+      # Sert aussi à envoyer le code de liaison d'une adresse e-mail à un
+      # compte créé par téléphone (sans fournisseur : 503 email_unavailable).
       - key: EMAIL_PROVIDER
         sync: false
       - key: EMAIL_FROM
@@ -106,16 +135,70 @@ services:
       # Même secret que AI_SERVICE_TOKEN du service IA (à saisir à la main).
       - key: AI_SERVICE_TOKEN
         sync: false
-      # --- Agrégateur de paiements (service Python séparé, déclaré plus bas) --
-      # URL publique du service de paiements Render. Sans elle, ou sans le
-      # jeton ci-dessous, les dépôts et retraits restent en flux Mobile Money
-      # manuel (aucune erreur côté joueur).
-      - key: PAYMENTS_SERVICE_URL
-        value: https://winnerlife-payments.onrender.com
-      # Même secret que PAYMENTS_SERVICE_TOKEN du service de paiements
-      # (à saisir à la main dans Render).
-      - key: PAYMENTS_SERVICE_TOKEN
+      # --- Agrégateur de paiements interne (dans ce backend) -----------------
+      # Aucune instance supplémentaire ni commission d'agrégateur tiers : le
+      # backend appelle directement les API officielles des opérateurs.
+      #   direct       = Orange Money + MTN MoMo, routage selon l'opérateur
+      #   orange_money = Orange Money seul ; mtn_momo = MTN MoMo seul
+      # Un opérateur non configuré ou en échec bascule automatiquement en flux
+      # Mobile Money manuel côté joueur (aucune erreur, aucun crédit sans
+      # confirmation signée/vérifiée).
+      - key: PAYMENTS_PROVIDER
+        value: direct
+      # URL publique de CE backend (liens de paiement, pages de retour,
+      # webhooks). Render fournit aussi RENDER_EXTERNAL_URL en secours.
+      - key: PAYMENTS_PUBLIC_URL
+        value: https://winnerlife-guin-e-2.onrender.com
+      # Boucle de rapprochement / relances (laisser "0" en production).
+      - key: PAYMENTS_DISABLE_SCHEDULER
+        value: "0"
+      # Secret HMAC des webhooks sandbox (chaîne aléatoire longue). Le mode
+      # sandbox exige en plus PAYMENTS_ALLOW_SANDBOX=1, à n'ajouter que
+      # temporairement pour un test (il crédite de vrais GNF).
+      - key: SANDBOX_WEBHOOK_SECRET
         sync: false
+      # --- Orange Money Guinée (API officielle Web Payment) -----------------
+      # À renseigner dans le tableau de bord Render avec les identifiants du
+      # compte marchand Orange Money. Sans eux, Orange reste en manuel.
+      # Callback à déclarer chez Orange : https://winnerlife-guin-e-2.onrender.com/webhooks/orange_money
+      - key: ORANGE_CLIENT_ID
+        sync: false
+      - key: ORANGE_CLIENT_SECRET
+        sync: false
+      - key: ORANGE_MERCHANT_KEY
+        sync: false
+      - key: ORANGE_WEBHOOK_SECRET
+        sync: false
+      # Optionnels : ORANGE_COUNTRY (gn), ORANGE_COLLECTION_URL,
+      # ORANGE_STATUS_URL, ORANGE_PAYOUT_URL (sans lui : retraits Orange
+      # manuels), ORANGE_BALANCE_URL, ORANGE_NOTIF_URL.
+      - key: ORANGE_PAYOUT_URL
+        sync: false
+      # --- MTN MoMo (API Collections) ---------------------------------------
+      # Identifiants du compte marchand MTN MoMo (abonnement Collections).
+      # Callback à déclarer chez MTN : https://winnerlife-guin-e-2.onrender.com/webhooks/mtn_momo
+      # Les webhooks MTN n'étant pas signés, chaque notification déclenche une
+      # consultation officielle du statut (montant + devise vérifiés) avant
+      # tout crédit. Sans identifiants, MTN reste en manuel.
+      - key: MTN_MOMO_SUBSCRIPTION_KEY
+        sync: false
+      - key: MTN_MOMO_API_USER
+        sync: false
+      - key: MTN_MOMO_API_KEY
+        sync: false
+      # sandbox ou production (selon le contrat MTN Guinée) ; MTN_MOMO_BASE_URL
+      # permet de pointer vers l'endpoint de production exact du contrat.
+      - key: MTN_MOMO_TARGET_ENVIRONMENT
+        sync: false
+      - key: MTN_MOMO_BASE_URL
+        sync: false
+      # --- Ancien service Python paiements/ (OPTIONNEL, désactivé) -----------
+      # Ne PAS définir PAYMENTS_SERVICE_URL pour utiliser l'agrégateur interne.
+      # S'il est renseigné, il reprend la priorité (service Python séparé).
+      # - key: PAYMENTS_SERVICE_URL
+      #   value: https://winnerlife-payments.onrender.com
+      # - key: PAYMENTS_SERVICE_TOKEN
+      #   sync: false
       # --- Application web (PC et iPhone via navigateur) --------------------
       # Origines autorisées à appeler l'API depuis un navigateur quand le site
       # est hébergé ailleurs (ex. https://winnerlife.gn,https://www.winnerlife.gn).
@@ -172,96 +255,13 @@ services:
       - key: AI_LEAGUES
         value: eng.1,fra.1,ger.1,esp.1,ita.1,uefa.champions,uefa.europa,uefa.europa.conf,nba,nfl,eng.2,eng.fa,ita.2,esp.2,fra.2,ned.1,por.1,tur.1,bel.1,sco.1,mex.1,ksa.1,caf.champions,mens-college-basketball,college-football
 
-  # --- Agrégateur de paiements (Python / FastAPI, dossier `payments`) --------
+  # --- Service de paiements Python (historique, NON déclaré) -----------------
   #
-  # Le backend Node joint ce service par son URL publique
-  # (PAYMENTS_SERVICE_URL ci-dessus) avec le jeton PAYMENTS_SERVICE_TOKEN.
-  # Le service rappelle le backend via BACKEND_URL avec le même jeton.
-  #
-  # Fournisseur par défaut : comptwapay (encaissements Mobile Money MTN /
-  # Soutra / Orange et carte en Guinée, montants convertis en F CFA, retraits
-  # en validation manuelle). Tant que COMPTWAPAY_API_KEY et
-  # COMPTWAPAY_WEBHOOK_SECRET ne sont pas renseignés, le service répond 503
-  # provider_not_configured (aucun secret exposé) et le backend reste en flux
-  # Mobile Money manuel. Le mode sandbox (page de paiement simulée qui crédite
-  # de vrais GNF dans le backend relié) est désactivé par défaut : ne mettre
-  # PAYMENTS_ALLOW_SANDBOX=1 que pour un test limité sur un compte de test.
-  # Le backend Node reste l'unique autorité du portefeuille et du journal
-  # `transactions` : ce service ne fait que confirmer/annuler des transactions.
-  #
-  # `plan: starter` est recommandé : en `free`, le service s'endort après
-  # 15 minutes sans trafic et le rapprochement périodique s'arrête.
-  - type: web
-    name: winnerlife-payments
-    runtime: python
-    plan: starter
-    rootDir: payments
-    buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
-    healthCheckPath: /health
-    disk:
-      name: winnerlife-payments-data
-      mountPath: /var/data
-      sizeGB: 1
-    envVars:
-      # Même valeur que PAYMENTS_SERVICE_TOKEN du backend Node (à saisir dans
-      # Render). Protège aussi les routes internes du service.
-      - key: PAYMENTS_SERVICE_TOKEN
-        sync: false
-      # URL publique du backend Node (sans /api).
-      - key: BACKEND_URL
-        value: https://winnerlife-guin-e-2.onrender.com
-      # URL publique de ce service (liens de paiement et notifications).
-      - key: PAYMENTS_PUBLIC_URL
-        value: https://winnerlife-payments.onrender.com
-      # Base SQLite sur le disque persistant monté ci-dessus.
-      - key: PAYMENTS_DB_PATH
-        value: /var/data/payments.sqlite3
-      # comptwapay = encaissements ComptwaPay (recommandé) ;
-      # orange_money = API officielle Orange Money (identifiants ci-dessous) ;
-      # sandbox = simulation sans argent réel (exige PAYMENTS_ALLOW_SANDBOX=1).
-      - key: PAYMENTS_PROVIDER
-        value: comptwapay
-      # --- ComptwaPay : à renseigner dans le tableau de bord Render ---------
-      # Clé API cpt_live_… (ou cpt_test_… uniquement avec COMPTWAPAY_ALLOW_TEST=1).
-      - key: COMPTWAPAY_API_KEY
-        sync: false
-      # Secret de signature affiché dans ComptwaPay → Développeurs → Webhooks,
-      # avec l'URL https://winnerlife-payments.onrender.com/webhooks/comptwapay.
-      - key: COMPTWAPAY_WEBHOOK_SECRET
-        sync: false
-      # marchand (défaut : frais déduits du marchand) ou client (ajoutés au
-      # montant payé par le joueur).
-      - key: COMPTWAPAY_FRAIS
-        value: marchand
-      # 1 uniquement pour tester avec une clé cpt_test_… (paiements fictifs,
-      # aucun argent réel). Laisser 0 en production.
-      - key: COMPTWAPAY_ALLOW_TEST
-        value: "0"
-      # Optionnels : COMPTWAPAY_FIXED_RATE_GNF_PER_XOF (vide/0 = taux du jour
-      # sur https://comptwapay.com/api/moyens), COMPTWAPAY_NOTIF_URL (défaut
-      # https://winnerlife-payments.onrender.com/webhooks/comptwapay).
-      # Mode sandbox désactivé par défaut (aucun crédit simulé). Pour un test de
-      # bout en bout uniquement, ajouter PAYMENTS_ALLOW_SANDBOX=1 dans le
-      # tableau de bord Render (il crédite de vrais GNF dans le backend relié),
-      # puis la retirer.
-      # Secret de signature des webhooks sandbox (chaîne aléatoire longue).
-      - key: SANDBOX_WEBHOOK_SECRET
-        sync: false
-      - key: PAYMENTS_DISABLE_SCHEDULER
-        value: "0"
-      # --- Orange Money (variante) : à renseigner pour PAYMENTS_PROVIDER=orange_money
-      - key: ORANGE_CLIENT_ID
-        sync: false
-      - key: ORANGE_CLIENT_SECRET
-        sync: false
-      - key: ORANGE_MERCHANT_KEY
-        sync: false
-      - key: ORANGE_WEBHOOK_SECRET
-        sync: false
-      - key: ORANGE_NOTIF_URL
-        sync: false
-      - key: ORANGE_PAYOUT_URL
-        sync: false
-      - key: ORANGE_BALANCE_URL
-        sync: false
+  # Le dossier `payments/` (FastAPI, ComptwaPay / Orange Money) reste dans le
+  # dépôt à titre optionnel et pour ses tests, mais n'est plus déployé par ce
+  # blueprint : l'agrégateur interne du backend Node (ci-dessus) le remplace,
+  # sans instance Starter supplémentaire ni commission d'agrégateur tiers.
+  # Pour revenir au service Python : le recréer dans Render (plan starter
+  # recommandé, rootDir `payments`, disque /var/data, variables décrites dans
+  # payments/README.md) puis définir PAYMENTS_SERVICE_URL et
+  # PAYMENTS_SERVICE_TOKEN sur le backend.

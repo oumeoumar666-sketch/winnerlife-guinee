@@ -12,8 +12,12 @@ football et parties d'échecs arbitrées côté serveur.
 - journal comptable : chaque mouvement de solde est une ligne de
   `transactions`, le solde n'est qu'un cache ;
 - clés d'idempotence : rejouer une requête ne débite jamais deux fois ;
-- inscription à un tournoi atomique (verrou sur la ligne du tournoi, plafond
-  de 32 joueurs, débit des frais dans la même transaction SQL) ;
+- tournois créés uniquement par l'administrateur (`POST /api/admin/tournaments`
+  protégé par `x-admin-token`), inscription joueur atomique (verrou sur la
+  ligne du tournoi puis sur le portefeuille, plafond propre à chaque tournoi,
+  débit des frais dans la même transaction SQL, clé d'idempotence vérifiée sous
+  verrou et refusée en `409 idempotency_conflict` si elle appartient à une
+  autre opération) ;
 - portefeuille cloisonné : un joueur ne peut lire que le sien ;
 - codes de connexion à durée de vie limitée, à usage unique, avec délai
   minimum entre deux demandes ;
@@ -189,6 +193,29 @@ mot de passe oublié, rafraîchissement du jeton). L'écran de connexion bascule
 automatiquement sur e-mail + mot de passe quand Firebase est configuré, sinon
 il conserve l'OTP. Guide complet : `../FIREBASE.md`.
 
+### Connexion par téléphone (Sakitoo SMS)
+
+L'écran de connexion propose d'abord le téléphone dès que `/api/auth/config`
+renvoie `phoneLoginEnabled: true`, `phoneProvider: "sakitoo"` et
+`phoneCodeLength: 6`. Le numéro inconnu crée automatiquement le compte, un
+numéro déjà lié rouvre le même compte. La connexion e-mail / mot de passe
+(Firebase) reste disponible comme repli quand elle est configurée.
+
+| Route | Rôle |
+| --- | --- |
+| `POST /api/auth/phone/request-code` `{ phone }` | Envoie un code SMS via Sakitoo, renvoie `challengeId`, `phone`, `expiresIn`, `codeLength`, `maxAttempts`. |
+| `POST /api/auth/phone/verify-code` `{ challengeId, code }` | Vérifie le code auprès de Sakitoo et ouvre la session (`token`, `userId`, `phone`, `email`, `isNewAccount`). |
+| `POST /api/auth/phone/link/request-code` / `verify-code` | Session requise : rattache un numéro à un compte qui n'en a pas encore (`phone_in_use` / `phone_already_linked` sinon). |
+| `POST /api/auth/email/link/request-code` / `verify-code` | Session requise : envoie un code à 6 chiffres par e-mail (Brevo, Resend ou relais HTTP) et rattache l'adresse si le compte n'a pas déjà d'e-mail (`email_in_use` / `email_already_linked` sinon). Sans fournisseur e-mail : `503 email_unavailable`. |
+
+Le défi OTP est conservé côté backend (`phone_otps` : `challengeId` interne et
+`provider_otp_id` Sakitoo) ; le code et la clé Sakitoo ne sont jamais stockés
+en clair dans l'application ni journalisés. Le backend traduit les erreurs
+fournisseur sans relayer le message brut : `429` (+ `Retry-After`) pour les
+limites, `400 invalid_phone`, `502 sms_send_failed` et `503 sms_unavailable`.
+Un renvoi immédiat (moins de 30 s pour un code de connexion, 60 s pour un code
+de liaison e-mail) est refusé côté serveur avec `429 too_many_requests`.
+
 ## Variables d'environnement
 
 | Variable | Rôle |
@@ -197,14 +224,25 @@ il conserve l'OTP. Guide complet : `../FIREBASE.md`.
 | `ADMIN_TOKEN` | Jeton exigé par les routes `/api/admin/...`. Sans lui, elles répondent 503. |
 | `AI_SERVICE_URL` | URL interne du service Python IA (ex. `http://127.0.0.1:8010`). Vide : les routes `/api/admin/ai/*` répondent 503 `ai_disabled` et le reste du backend fonctionne normalement. |
 | `AI_SERVICE_TOKEN` | Jeton de service partagé avec le service IA (`Authorization: Bearer`, même valeur que `AI_SERVICE_TOKEN` dans `ai/.env`). Jamais exposé au navigateur. |
-| `PAYMENTS_SERVICE_URL` | URL publique du service d'agrégation de paiements (ex. `https://winnerlife-payments.onrender.com`, sans `/api`). Vide : les dépôts/retraits utilisent le flux Mobile Money manuel et `/api/admin/payments/*` répond 503 `payments_disabled`. |
-| `PAYMENTS_SERVICE_TOKEN` | Jeton de service partagé avec le service de paiements (`Authorization: Bearer`, même valeur que `PAYMENTS_SERVICE_TOKEN` dans `payments/.env` ou Render). Protège aussi les routes internes `/api/internal/payments/*`. Jamais exposé au navigateur. |
+| `PAYMENTS_PROVIDER` | Agrégateur de paiements **interne** au backend : `direct` (Orange Money + MTN MoMo), `orange_money`, `mtn_momo` ou `sandbox` (exige `PAYMENTS_ALLOW_SANDBOX=1`). Vide (et sans identifiants opérateurs) : agrégateur désactivé, flux Mobile Money manuel seul et `/api/admin/payments/*` répond 503 `payments_disabled`. `comptwapay` n'est valide qu'avec le service Python (`PAYMENTS_SERVICE_URL`). |
+| `PAYMENTS_PUBLIC_URL` | URL publique du backend pour les liens de paiement, pages de retour et webhooks (défaut : `RENDER_EXTERNAL_URL`, sinon `http://127.0.0.1:PORT`). |
+| `ORANGE_CLIENT_ID`, `ORANGE_CLIENT_SECRET`, `ORANGE_MERCHANT_KEY`, `ORANGE_WEBHOOK_SECRET` | Identifiants de l'API officielle Orange Money Guinée (Web Payment). `ORANGE_PAYOUT_URL` (optionnel) active les décaissements Orange. |
+| `MTN_MOMO_SUBSCRIPTION_KEY`, `MTN_MOMO_API_USER`, `MTN_MOMO_API_KEY` | Identifiants de l'API MTN MoMo Collections (`MTN_MOMO_TARGET_ENVIRONMENT`, `MTN_MOMO_BASE_URL` selon le contrat). Webhooks non signés → statut toujours revérifié auprès de MTN ; pas de décaissement automatique. |
+| `SANDBOX_WEBHOOK_SECRET` | Secret HMAC des webhooks sandbox (le mode sandbox exige aussi `PAYMENTS_ALLOW_SANDBOX=1`, jamais en production). |
+| `PAYMENTS_SERVICE_URL` | Optionnel : URL du service Python `payments/` (ex. `https://winnerlife-payments.onrender.com`, sans `/api`). **Prioritaire** sur l'agrégateur interne s'il est renseigné. À laisser vide pour utiliser l'agrégateur intégré. |
+| `PAYMENTS_SERVICE_TOKEN` | Jeton de service partagé avec le service Python de paiements (`Authorization: Bearer`). Inutile avec l'agrégateur interne (qui appelle `store` directement). Jamais exposé au navigateur. |
 | `SMS_LOGIN_ENABLED` | `0` suspend la connexion par SMS (défaut en production) ; `1` la réactive. |
 | `SMS_PROVIDER` | Fournisseur SMS : `twilio`, `orange` ou `http`. Requis uniquement si la connexion SMS est réactivée ; sinon `/api/auth/request-code` répond 503. |
 | `SMS_DEV_MODE` | Mode test SMS en développement (le code n'est exposé qu'aux tests). |
 | `SMS_SENDER_ID` | Identifiant expéditeur par défaut (Twilio `From`, Orange `sender`, agrégateur HTTP). |
 | `SMS_TIMEOUT_MS` | Délai maximal d’un appel au fournisseur (défaut 10000). |
-| `EMAIL_PROVIDER` | Fournisseur e-mail : `brevo`, `resend`, `http` ou `dev` (dev interdit en production). |
+| `SAKITOO_API_KEY` | Clé API Sakitoo (`sk_live_…` ou `sk_test_…`), exclusivement côté serveur. Vide : connexion par téléphone désactivée. |
+| `SAKITOO_LOGIN_ENABLED` | `0` désactive la connexion par téléphone même si une clé est renseignée. |
+| `SAKITOO_APP_NAME` | Nom d'application transmis à Sakitoo (défaut `WinnerLife`). |
+| `SAKITOO_TIMEOUT_MS` | Délai maximal d’un appel Sakitoo (défaut 10000). |
+| `SAKITOO_SENDER_NAME`, `SAKITOO_TEMPLATE` | Optionnels : nom d'expéditeur validé et modèle de SMS contenant `{CODE}`. |
+| `SAKITOO_BASE_URL` | Optionnel, réservé aux tests ou à un proxy (défaut `https://sakitoosms.com`). |
+| `EMAIL_PROVIDER` | Fournisseur e-mail : `brevo`, `resend`, `http` ou `dev` (dev interdit en production). Sert aussi aux codes de liaison e-mail. |
 | `EMAIL_FROM` | Adresse expéditeur vérifiée chez Brevo/Resend. |
 | `EMAIL_FROM_NAME` | Nom affiché de l'expéditeur (défaut `WinnerLife`). |
 | `EMAIL_TIMEOUT_MS` | Délai maximal d’un appel e-mail (défaut 10000). |
@@ -224,7 +262,7 @@ il conserve l'OTP. Guide complet : `../FIREBASE.md`.
 | `MOVE_TIME_MS` | Temps par coup, en millisecondes (défaut 60000). |
 | `DISCONNECT_GRACE_MS` | Délai avant forfait après coupure (défaut 30000). |
 | `KYC_REQUIRED` | `1` force la vérification KYC avant tout retrait ; `0` la désactive. Par défaut : activé si `NODE_ENV=production`. |
-| `ORANGE_MERCHANT_NUMBER` | Numéro marchand Orange Money utilisé dans le code USSD (défaut : `625339916`). |
+| `ORANGE_MERCHANT_NUMBER` | Numéro marchand Orange Money utilisé dans le code USSD (défaut : `610828649`). |
 | `MTN_MERCHANT_NUMBER` | Numéro marchand MTN, affiché dans les instructions (facultatif). |
 
 Copier `.env.example` vers `.env` pour partir des bonnes valeurs.
@@ -283,7 +321,7 @@ jamais renvoyé à l'application.
 4. Tester un envoi réel depuis la racine du projet :
 
    ```powershell
-   node --env-file=backend/.env scripts/send-test-sms.js +224625339916
+   node --env-file=backend/.env scripts/send-test-sms.js +224610828649
    ```
 
 Si Twilio refuse l'envoi (numéro non vérifié en essai, pays non couvert,
@@ -403,18 +441,18 @@ Idempotence : en-tête `Idempotency-Key: <chaîne unique par action>`.
 | `POST` | `/api/games/:id/leave` | Annule une partie encore en attente d'adversaire. |
 | `POST` | `/api/games/:id/rematch` | Crée une revanche (mêmes joueurs, couleurs inversées). |
 | `GET` | `/api/casino/config` | Bornes de mise et tables de gains. |
-| `POST` | `/api/casino/roulette/bet` | Pari roulette ; tirage et paiement serveur. |
+| `POST` | `/api/casino/roulette/bet` | Tour de roulette : `{ bets: [{ betType, betValue?, amountGNF }] }` (ou pari unique) ; un tirage et un paiement serveur pour tous les paris. |
 | `POST` | `/api/casino/slots/spin` | Tourne trois rouleaux et crédite le gain. |
 | `GET` | `/api/casino/aviator/state` | Manche, multiplicateur, graine et pari du joueur. |
 | `POST` | `/api/casino/aviator/bet` | Engage une mise sur la manche en attente. |
 | `POST` | `/api/casino/aviator/cashout` | Encaisse au multiplicateur courant. |
 | `GET` | `/api/football/config` | Bornes de mise, marchés et sélections football, limites des combinés (`comboMinLegs`, `comboMaxLegs`, `maxComboOdds`). |
-| `GET` | `/api/football/matches` | Matchs publics (`status=upcoming\|open\|closed\|live\|settled\|cancelled\|all`, `limit`). `upcoming` regroupe `open` et `closed` ; chaque match expose `live`, `source`, `externalId`, `aiManaged`. |
+| `GET` | `/api/football/matches` | Matchs publics (`status=upcoming\|open\|closed\|live\|settled\|cancelled\|all`, `limit`). `upcoming` regroupe `open` et `closed` ; `settled` ne renvoie que les matchs réglés depuis moins de 24 h (retirés automatiquement de « Terminés » au-delà). Chaque match expose `live`, `source`, `externalId`, `aiManaged`. |
 | `GET` | `/api/football/matches/:id` | Fiche d'un match (cotes, statut, score, issue). |
 | `POST` | `/api/football/bets` | Pari football simple : `{ matchId, market, selection, amountGNF }` + `Idempotency-Key`. |
 | `POST` | `/api/football/combos` | Pari combiné : `{ selections: [{ matchId, market, selection }], amountGNF }` (2 à 8 sélections, matchs distincts) + `Idempotency-Key`. |
 | `GET` | `/api/football/bets/mine` | Paris du joueur connecté (simples et combinés, chaque combiné avec ses `legs`) et solde à jour. |
-| `GET` | `/api/admin/football/matches` | Liste administrateur des matchs (jeton admin). |
+| `GET` | `/api/admin/football/matches` | Liste administrateur des matchs (jeton admin), y compris les matchs réglés sortis de la liste publique après 24 h. |
 | `POST` | `/api/admin/football/matches` | Crée un match et ses marchés/cotes (jeton admin). |
 | `POST` | `/api/admin/football/matches/import` | Import idempotent d'un match IA par `(source, externalId)` ; accepte un état `live` (paris fermés, marchés désactivés). Jeton admin. |
 | `PATCH` | `/api/admin/football/matches/:id` | Modifie un match encore `open` (jeton admin). |
@@ -446,7 +484,10 @@ Règles et contrats (`src/football.js`, `src/store.js`, `src/schema.sql`) :
   `cancelled` n'est jamais rouvert. Seul `open` accepte `PATCH` et `close` ;
   `settle` et `cancel` acceptent `open`, `closed` et `live`. La clôture
   rejouée sur `closed` répond `duplicated: true` ; sur un autre statut,
-  `invalid_state` (409).
+  `invalid_state` (409). Un match `settled` reste dans la liste publique
+  `status=settled` (« Terminés ») pendant 24 h après `settledAt`, puis en
+  sort automatiquement ; il n'est jamais supprimé (fiche, paris et liste
+  administrateur conservés).
 - **Fenêtre de pari** : `POST /api/football/bets` exige un match `open` et
   `now < startsAt`. La fiche publique expose `bettingOpen`, calculé par le
   serveur à chaque réponse.
@@ -717,6 +758,85 @@ Règles de sécurité :
 En production, remplacez `ORANGE_MERCHANT_NUMBER` par un **compte marchand
 dédié**. Un numéro personnel qui reçoit des dépôts de joueurs peut être bloqué
 par l'opérateur et pose un problème de conformité.
+
+### Agrégateur de paiements interne (Orange Money / MTN MoMo)
+
+Le backend embarque son propre agrégateur de paiements : **aucune instance
+Render supplémentaire et aucune commission d'agrégateur tiers**. Il appelle
+directement les API officielles des opérateurs Mobile Money et reste la seule
+autorité du portefeuille et du journal `transactions` (mêmes tables
+`payments_intents`, `payments_events`, `payments_webhooks`,
+`payments_reconciliation_runs` que le service Python).
+
+Sélection du mode au démarrage :
+
+1. `PAYMENTS_SERVICE_URL` renseigné → proxy vers le service Python `payments/`
+   (prioritaire, comportement historique).
+2. Sinon, si `PAYMENTS_PROVIDER` (ou `PAYMENTS_ALLOW_SANDBOX=1`, ou des
+   identifiants Orange/MTN) est présent → **agrégateur interne**.
+3. Sinon → agrégateur désactivé : dépôts/retraits en flux Mobile Money manuel,
+   `/api/admin/payments/*` répond 503 `payments_disabled`.
+
+| `PAYMENTS_PROVIDER` | Effet |
+| --- | --- |
+| `direct` | Orange Money + MTN MoMo, routage selon l'opérateur envoyé par le joueur. Un opérateur non configuré retombe en flux manuel (`paymentFallbackReason: provider_not_configured` / `unsupported_operator`) sans erreur côté joueur. |
+| `orange_money` | Orange Money seul (dépôts ; retraits automatiques seulement si `ORANGE_PAYOUT_URL` est défini, sinon `payout_not_configured` → retrait manuel). |
+| `mtn_momo` | MTN MoMo Collections seul (dépôts ; retraits toujours manuels, `payout_not_configured`). |
+| `sandbox` | Page de paiement simulée locale, **uniquement** avec `PAYMENTS_ALLOW_SANDBOX=1`. Crédite de vrais GNF : test temporaire, jamais durablement en production. |
+
+Garanties :
+
+- **Aucun crédit sur un simple retour navigateur** (`/payment/return`,
+  `/payment/cancel` sont de simples pages d'information). Seuls un webhook
+  signé/vérifié ou un statut officiel confirmé avec le bon montant et la bonne
+  devise confirment la transaction (`store.confirmTransaction`), avec audit
+  `transaction.auto_confirm` / `transaction.auto_cancel` (acteur « Agrégateur
+  de paiements »).
+- **Orange Money** : webhooks HMAC-SHA256 (`ORANGE_SIGNATURE_HEADER`, défaut
+  `X-Orange-Signature`, secret `ORANGE_WEBHOOK_SECRET`), URL
+  `{PAYMENTS_PUBLIC_URL}/webhooks/orange_money`.
+- **MTN MoMo** : les webhooks ne sont pas signés et ne sont **jamais crus** :
+  chaque notification (callback MTN envoyé en `PUT`, `POST` accepté aussi)
+  déclenche une consultation officielle
+  `GET /collection/v1_0/requesttopay/{referenceId}` ; seul un statut
+  `SUCCESSFUL` avec montant + devise identiques crédite, sinon revue manuelle.
+  URL `{PAYMENTS_PUBLIC_URL}/webhooks/mtn_momo` (alias
+  `/api/webhooks/mtn_momo`). Si la consultation échoue, le
+  webhook est marqué `lookup_failed` et peut être rejoué.
+- **Idempotence** : un même webhook rejoué est un doublon sans second crédit ;
+  un rappel interne déjà appliqué est idempotent.
+- **Repli automatique** : toute erreur de configuration ou passerelle (503,
+  réseau, identifiants absents) sur un dépôt/retrait renvoie la réponse Mobile
+  Money manuelle habituelle avec `automatic: false` et
+  `paymentFallbackReason` (aucune régression joueur).
+- **Secrets** : jamais journalisés ni renvoyés ; `/api/admin/payments/status`
+  n'expose que les noms de variables manquantes (`providerMissing`,
+  `configErrors`, `channels`).
+
+Routes ajoutées par l'agrégateur interne (montées seulement s'il est actif) :
+
+| Méthode | Route | Rôle |
+| --- | --- | --- |
+| `POST`/`PUT` | `/webhooks/:provider` et `/api/webhooks/:provider` | Webhooks opérateurs (`orange_money`, `mtn_momo`, `sandbox`), corps brut signé/vérifié (`PUT` pour les callbacks MTN). |
+| `GET` | `/payment/return`, `/payment/cancel` | Pages HTML de retour navigateur (aucun crédit). |
+| `GET`/`POST` | `/sandbox/checkout/:reference` | Page de paiement simulée signée (mode sandbox uniquement). |
+| `GET` | `/api/admin/payments/status` | État prêt/configuration/canaux/compteurs/dernier rapprochement (jeton admin). |
+| `GET` | `/api/admin/payments/intents`, `/intents/:id` | Liste filtrée et détail (événements) des intentions. |
+| `POST` | `/api/admin/payments/intents/:id/reconcile`, `/reconcile`, `/intents/:id/callback`, `/intents/:id/simulate` | Rapprochement manuel, rapprochement global, renvoi de rappel, simulation (sandbox). |
+| `GET` | `/api/admin/payments/reconciliation` | Historique des rapprochements. |
+
+Tester sans argent réel : `PAYMENTS_PROVIDER=sandbox`,
+`PAYMENTS_ALLOW_SANDBOX=1`, `SANDBOX_WEBHOOK_SECRET=<secret>` puis créer un
+dépôt depuis l'application joueur et ouvrir le lien `paymentUrl` (ou simuler
+depuis Gestion WinnerLife / `POST /api/admin/payments/intents/:id/simulate`).
+Retirer ensuite ces deux variables.
+
+Pour encaisser en réel, il faut obtenir les **comptes marchands** et
+identifiants API officiels auprès d'Orange Money Guinée et de MTN MoMo (les
+frais opérateurs sur les transactions restent dus à l'opérateur ; il n'y a en
+revanche plus de commission d'agrégateur tiers ni d'abonnement Render dédié).
+Sans ces identifiants, l'agrégateur reste en mode direct incomplet et bascule
+en flux manuel.
 
 ### Dossier KYC
 

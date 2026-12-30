@@ -7,14 +7,14 @@ import 'package:web/web.dart' as web;
 
 import '../theme/app_theme.dart';
 
-/// Jeu HTML5 (GDevelop) intégré dans le navigateur via une iframe.
+/// Jeu HTML5 / WebGL intégré dans le navigateur via une iframe.
 ///
 /// `webview_flutter` n'existe pas sur le web : le jeu est chargé dans une
 /// `<iframe>` posée par-dessus le canevas Flutter (`HtmlElementView`). Si le
 /// site du jeu interdit l'intégration (en-tête `X-Frame-Options` ou CSP) ou
 /// tarde à répondre, un bouton propose de l'ouvrir dans un nouvel onglet.
-class GDevelopGameView extends StatefulWidget {
-  const GDevelopGameView({
+class EmbeddedGameView extends StatefulWidget {
+  const EmbeddedGameView({
     super.key,
     required this.url,
     required this.onBridgeMessage,
@@ -24,10 +24,10 @@ class GDevelopGameView extends StatefulWidget {
   final ValueChanged<String> onBridgeMessage;
 
   @override
-  State<GDevelopGameView> createState() => _GDevelopGameViewState();
+  State<EmbeddedGameView> createState() => _EmbeddedGameViewState();
 }
 
-class _GDevelopGameViewState extends State<GDevelopGameView> {
+class _EmbeddedGameViewState extends State<EmbeddedGameView> {
   static const Duration _slowAfter = Duration(seconds: 8);
 
   bool _loading = true;
@@ -42,7 +42,7 @@ class _GDevelopGameViewState extends State<GDevelopGameView> {
   }
 
   @override
-  void didUpdateWidget(covariant GDevelopGameView oldWidget) {
+  void didUpdateWidget(covariant EmbeddedGameView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.url != widget.url) _reload();
   }

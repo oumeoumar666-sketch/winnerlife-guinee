@@ -292,6 +292,19 @@ describe('service du build Flutter web', () => {
     assert.equal(await response.text(), 'console.log(1);');
   });
 
+  test('une adresse de jeu ne masque pas la route API /games/:id', async () => {
+    const response = await fetch(`${base}/games/jeu-test`, {
+      headers: { Accept: 'text/html' },
+    });
+    assert.equal(response.status, 401);
+    assert.match(
+      response.headers.get('content-type') || '',
+      /application\/json/,
+    );
+    const body = await response.json();
+    assert.equal(body.code, 'auth_required');
+  });
+
   test('adresse propre : une navigation HTML reçoit index.html', async () => {
     const response = await fetch(`${base}/jeu/inconnu`, {
       headers: { Accept: 'text/html,application/xhtml+xml' },

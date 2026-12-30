@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import 'api_service.dart';
 import 'app_router.dart';
 import 'app_scroll_behavior.dart';
-import 'screens/auth_screen.dart';
+import 'screens/demo_screen.dart';
 import 'screens/main_navigation_screen.dart';
 import 'services/server_settings.dart';
 import 'theme/app_theme.dart';
@@ -16,7 +16,8 @@ export 'screens/competition_screen.dart';
 export 'screens/game_room_screen.dart';
 export 'screens/game_history_screen.dart';
 export 'screens/games_screen.dart';
-export 'screens/gdevelop_game_screen.dart';
+export 'screens/embedded_game_screen.dart';
+export 'screens/demo_screen.dart';
 export 'screens/home_screen.dart';
 export 'screens/kyc_screen.dart';
 export 'screens/leaderboard_screen.dart';
@@ -52,9 +53,11 @@ class WinnerLifeApp extends StatelessWidget {
       builder: (context, child) =>
           AppFrame(child: child ?? const SizedBox.shrink()),
       onGenerateRoute: AppRouter.onGenerateRoute,
+      // Visiteur non connecté : page démo publique avec boutons Inscription
+      // et Connexion en haut. Un joueur connecté arrive sur son accueil.
       home: ApiService.isAuthenticated
           ? const MainNavigationScreen()
-          : const AuthScreen(),
+          : const DemoScreen(),
     );
   }
 }

@@ -6,7 +6,7 @@
 
 const crypto = require('node:crypto');
 const express = require('express');
-const { ApiError } = require('./store');
+const { ApiError, normalizePhone } = require('./store');
 const casino = require('./casino');
 const football = require('./football');
 const { toAutoCashoutCents } = require('./aviator');
@@ -15,7 +15,11 @@ const {
   loginEmailSubject,
   loginEmailText,
   loginEmailHtml,
+  linkEmailSubject,
+  linkEmailText,
+  linkEmailHtml,
 } = require('./email');
+const { SakitooError } = require('./sakitoo');
 const {
   depositInstructions,
   publicPaymentConfig,
@@ -31,6 +35,13 @@ function maskEmail(email) {
   const [local, domain] = String(email ?? '').split('@');
   if (!domain) return '•••';
   return `${local.slice(0, 1)}•••@${domain}`;
+}
+
+/** Trace d'audit : jamais le numéro complet dans le journal. */
+function maskPhone(phone) {
+  const text = String(phone ?? '');
+  if (text.length < 6) return '•••';
+  return `${text.slice(0, 3)}•••${text.slice(-2)}`;
 }
 
 function serializeTransaction(transaction) {
@@ -263,6 +274,10 @@ function createApi({
   notifyAviator = null,
   firebase = null,
   firebasePublicConfig = null,
+  // Client Sakitoo SMS (connexion / inscription par téléphone + liaison du
+  // numéro). Null quand SAKITOO_API_KEY n'est pas configurée : les routes
+  // /auth/phone/... répondent 503 et la connexion par e-mail reste active.
+  sakitoo = null,
   // Proxy vers le service Python d'IA autonome (voir src/ai_proxy.js).
   // Null quand AI_SERVICE_URL n'est pas configuré : les routes /admin/ai
   // répondent alors 503 ai_disabled.
@@ -512,6 +527,11 @@ function createApi({
       smsLoginEnabled: Boolean(smsLoginEnabled),
       smsBlockedMessage,
       codeLength: 6,
+      // Connexion / inscription par téléphone via Sakitoo SMS. Désactivée
+      // tant que SAKITOO_API_KEY n'est pas configurée côté backend.
+      phoneLoginEnabled: Boolean(sakitoo),
+      phoneProvider: sakitoo ? 'sakitoo' : null,
+      phoneCodeLength: sakitoo?.codeLength ?? 6,
       // Firebase Authentication est optionnel : tant que le projet n'est pas
       // configuré, l'application conserve la connexion par code OTP.
       firebaseLoginEnabled: Boolean(firebase?.enabled),
@@ -607,6 +627,509 @@ function createApi({
       next(error);
     }
   });
+
+  // --- Connexion, inscription et liaison par téléphone (Sakitoo SMS) -------
+  //
+  // La clé Sakitoo ne vit que sur le serveur. L'application demande un code
+  // (challengeId), puis le vérifie : le backend confirme le code auprès de
+  // Sakitoo avant de créer/ouvrir la session. Aucun code n'est stocké ici.
+  // Un numéro inconnu crée automatiquement un compte (inscription).
+
+  const PHONE_RESEND_COOLDOWN_MS = 30 * 1000;
+
+  const recordAuthAudit = async ({ action, targetId, auditPath, details }) => {
+    try {
+      await store.recordAdminAudit({
+        actor: 'système',
+        action,
+        targetType: 'auth',
+        targetId,
+        method: 'POST',
+        path: auditPath,
+        statusCode: 200,
+        details,
+      });
+    } catch (error) {
+      console.error('[audit] événement de connexion non journalisé :', error.message);
+    }
+  };
+
+  const smsUnavailable = (res) =>
+    res.status(503).json({
+      success: false,
+      error: 'Le service SMS est momentanément indisponible. Réessayez plus tard.',
+      code: 'sms_unavailable',
+    });
+
+  /**
+   * Traduit une erreur Sakitoo en réponse HTTP neutre. La clé et les détails
+   * techniques restent côté serveur ; le message fournisseur n'est pas relayé.
+   */
+  const sendSakitooFailure = (res, error, action) => {
+    const status = Number(error.status) || 0;
+    const code = error.code ?? null;
+    const retryAfter = error.retryAfter ?? null;
+    if (
+      status === 429 ||
+      ['RATE_LIMIT', 'RATE_LIMIT_DAY', 'OTP_PHONE_LIMIT', 'OTP_PHONE_LOCKED'].includes(code)
+    ) {
+      if (retryAfter) res.setHeader('Retry-After', String(retryAfter));
+      let message = 'Trop de demandes de code. Réessayez dans un instant.';
+      let outCode = 'too_many_requests';
+      if (code === 'OTP_PHONE_LOCKED') {
+        message = 'Trop de tentatives pour ce numéro. Réessayez dans quelques minutes.';
+        outCode = 'otp_phone_locked';
+      } else if (code === 'OTP_PHONE_LIMIT') {
+        message = 'Trop de codes demandés pour ce numéro. Réessayez dans quelques minutes.';
+        outCode = 'otp_phone_limit';
+      } else if (code === 'RATE_LIMIT_DAY') {
+        message =
+          'La limite quotidienne de SMS est atteinte. Réessayez demain ou utilisez la connexion par e-mail.';
+        outCode = 'sms_daily_limit';
+      }
+      return res.status(429).json({
+        success: false,
+        error: message,
+        code: outCode,
+        ...(retryAfter ? { retryAfter } : {}),
+      });
+    }
+    if (status === 400 && code === 'PHONE_INVALID') {
+      return res.status(400).json({
+        success: false,
+        error: 'Numéro de téléphone invalide.',
+        code: 'invalid_phone',
+      });
+    }
+    if (status === 422) {
+      console.warn(`[sakitoo] ${action} : envoi refusé (HTTP 422, ${code ?? 'SEND_FAILED'})`);
+      return res.status(502).json({
+        success: false,
+        error: 'Le SMS n’a pas pu être envoyé. Réessayez dans un instant.',
+        code: 'sms_send_failed',
+      });
+    }
+    console.warn(
+      `[sakitoo] ${action} : service indisponible (${status ? `HTTP ${status}` : 'réseau'}, ${code ?? 'inconnu'})`,
+    );
+    return smsUnavailable(res);
+  };
+
+  const sendPhoneChallenge = async (
+    req,
+    res,
+    { purpose, userId = null, auditPath },
+  ) => {
+    if (!sakitoo) return smsUnavailable(res);
+    const phone = normalizePhone(req.body?.phone);
+
+    if (purpose === 'login') {
+      const existing = await store.findUserByPhone(phone);
+      if (existing?.blocked) {
+        throw new ApiError(
+          'account_blocked',
+          'Ce compte est bloqué. Contactez le support.',
+          403,
+        );
+      }
+    } else {
+      if (req.user.linkedPhone === phone) {
+        throw new ApiError(
+          'phone_already_linked',
+          'Ce numéro est déjà associé à votre compte.',
+          400,
+        );
+      }
+      if (req.user.linkedPhone) {
+        throw new ApiError(
+          'phone_already_linked',
+          'Un autre numéro est déjà associé à votre compte.',
+          409,
+        );
+      }
+      const owner = await store.findUserByPhone(phone);
+      if (owner && owner.id !== req.user.id) {
+        throw new ApiError(
+          'phone_in_use',
+          'Ce numéro est déjà associé à un autre compte.',
+          409,
+        );
+      }
+    }
+
+    // Délai de renvoi local (Sakitoo applique aussi le sien, ~30 s).
+    const latest = await store.latestPhoneOtpForPhone(phone);
+    if (latest && latest.purpose === purpose) {
+      const elapsed = Date.now() - new Date(latest.createdAt).getTime();
+      const sameOwner = purpose === 'login' || latest.userId === userId;
+      if (sameOwner && elapsed >= 0 && elapsed < PHONE_RESEND_COOLDOWN_MS) {
+        const waitSeconds = Math.max(
+          1,
+          Math.ceil((PHONE_RESEND_COOLDOWN_MS - elapsed) / 1000),
+        );
+        res.setHeader('Retry-After', String(waitSeconds));
+        return res.status(429).json({
+          success: false,
+          error:
+            'Un code vient d’être envoyé. Patientez quelques secondes avant de redemander.',
+          code: 'too_many_requests',
+          retryAfter: waitSeconds,
+        });
+      }
+    }
+
+    let sent;
+    try {
+      sent = await sakitoo.sendOtp(phone, {
+        idempotencyKey: crypto.randomUUID(),
+      });
+    } catch (error) {
+      if (error instanceof SakitooError) {
+        return sendSakitooFailure(res, error, `${purpose}_send`);
+      }
+      throw error;
+    }
+
+    const challenge = await store.createPhoneOtpChallenge({
+      userId,
+      purpose,
+      phone,
+      provider: 'sakitoo',
+      providerOtpId: sent.otpId,
+      expiresAt: new Date(Date.now() + sent.expiresIn * 1000),
+    });
+
+    await recordAuthAudit({
+      action:
+        purpose === 'login'
+          ? 'auth.phone_requested'
+          : 'auth.phone_link_requested',
+      targetId: maskPhone(phone),
+      auditPath,
+      details: {
+        phone: maskPhone(phone),
+        channel: 'SAKITOO_SMS',
+        test: sent.test === true,
+      },
+    });
+
+    return res.json({
+      success: true,
+      challengeId: challenge.id,
+      phone,
+      expiresIn: sent.expiresIn,
+      codeLength: sakitoo.codeLength,
+      maxAttempts: sent.maxAttempts,
+      message: 'Code envoyé par SMS',
+      ...(sent.test ? { testMode: true } : {}),
+    });
+  };
+
+  const verifyPhoneChallenge = async (res, { req, challenge }) => {
+    if (!sakitoo) {
+      smsUnavailable(res);
+      return null;
+    }
+    if (challenge.consumedAt) {
+      res.status(400).json({
+        success: false,
+        error: 'Ce code a déjà été utilisé. Demandez un nouveau code.',
+        code: 'code_already_used',
+      });
+      return null;
+    }
+    if (new Date(challenge.expiresAt).getTime() <= Date.now()) {
+      await store.consumePhoneOtpChallenge(challenge.id);
+      res.status(400).json({
+        success: false,
+        error: 'Ce code a expiré. Demandez un nouveau code.',
+        code: 'code_expired',
+      });
+      return null;
+    }
+    const code = String(req.body?.code ?? '').trim();
+    const expectedLength = Number(sakitoo.codeLength) || 6;
+    if (!new RegExp(`^\\d{${expectedLength}}$`).test(code)) {
+      res.status(400).json({
+        success: false,
+        error: 'Code incorrect.',
+        code: 'invalid_code',
+      });
+      return null;
+    }
+
+    let result;
+    try {
+      result = await sakitoo.verifyOtp(challenge.providerOtpId, code);
+    } catch (error) {
+      if (error instanceof SakitooError) {
+        sendSakitooFailure(res, error, 'verify');
+        return null;
+      }
+      throw error;
+    }
+
+    if (!result.valid) {
+      const reason = result.reason ?? null;
+      if (reason === 'expire') {
+        await store.consumePhoneOtpChallenge(challenge.id);
+        res.status(400).json({
+          success: false,
+          error: 'Ce code a expiré. Demandez un nouveau code.',
+          code: 'code_expired',
+        });
+        return null;
+      }
+      if (reason === 'deja_utilise') {
+        await store.consumePhoneOtpChallenge(challenge.id);
+        res.status(400).json({
+          success: false,
+          error: 'Ce code a déjà été utilisé. Demandez un nouveau code.',
+          code: 'code_already_used',
+        });
+        return null;
+      }
+      if (reason === 'trop_d_essais') {
+        await store.consumePhoneOtpChallenge(challenge.id);
+        res.setHeader('Retry-After', '900');
+        res.status(429).json({
+          success: false,
+          error:
+            'Trop de tentatives. Demandez un nouveau code dans quelques minutes.',
+          code: 'too_many_attempts',
+          retryAfter: 900,
+        });
+        return null;
+      }
+      const attemptsLeft = Number.isInteger(result.attemptsLeft)
+        ? result.attemptsLeft
+        : null;
+      res.status(400).json({
+        success: false,
+        error:
+          attemptsLeft === 0
+            ? 'Code incorrect. Demandez un nouveau code.'
+            : 'Code incorrect.',
+        code: 'invalid_code',
+        ...(attemptsLeft !== null ? { attemptsLeft } : {}),
+      });
+      return null;
+    }
+
+    const consumed = await store.consumePhoneOtpChallenge(challenge.id);
+    if (!consumed) {
+      res.status(400).json({
+        success: false,
+        error: 'Ce code a déjà été utilisé. Demandez un nouveau code.',
+        code: 'code_already_used',
+      });
+      return null;
+    }
+    return { phone: challenge.phone };
+  };
+
+  router.post('/auth/phone/request-code', async (req, res, next) => {
+    try {
+      await sendPhoneChallenge(req, res, {
+        purpose: 'login',
+        auditPath: '/auth/phone/request-code',
+      });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post('/auth/phone/verify-code', async (req, res, next) => {
+    try {
+      if (!sakitoo) return smsUnavailable(res);
+      const challengeId = String(req.body?.challengeId ?? '').trim();
+      const challenge = challengeId
+        ? await store.getPhoneOtpChallenge(challengeId)
+        : null;
+      if (!challenge || challenge.purpose !== 'login') {
+        return res.status(400).json({
+          success: false,
+          error: 'Demande de code introuvable. Demandez un nouveau code.',
+          code: 'challenge_not_found',
+        });
+      }
+      const verified = await verifyPhoneChallenge(res, { req, challenge });
+      if (!verified) return undefined;
+
+      const result = await store.completePhoneLogin(verified.phone);
+      await recordAuthAudit({
+        action: 'auth.phone_login',
+        targetId: maskPhone(verified.phone),
+        auditPath: '/auth/phone/verify-code',
+        details: {
+          phone: maskPhone(verified.phone),
+          channel: 'SAKITOO_SMS',
+          newAccount: result.isNewAccount === true,
+        },
+      });
+      return res.json({ success: true, provider: 'sakitoo', ...result });
+    } catch (error) {
+      return next(error);
+    }
+  });
+
+  // Rattachement d'un numéro (ou d'une adresse e-mail) à un compte déjà
+  // connecté. La vérification prouve la possession AVANT toute écriture.
+
+  router.post(
+    '/auth/phone/link/request-code',
+    requireAuth,
+    async (req, res, next) => {
+      try {
+        await sendPhoneChallenge(req, res, {
+          purpose: 'link_phone',
+          userId: req.user.id,
+          auditPath: '/auth/phone/link/request-code',
+        });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.post(
+    '/auth/phone/link/verify-code',
+    requireAuth,
+    async (req, res, next) => {
+      try {
+        if (!sakitoo) return smsUnavailable(res);
+        const challengeId = String(req.body?.challengeId ?? '').trim();
+        const challenge = challengeId
+          ? await store.getPhoneOtpChallenge(challengeId)
+          : null;
+        if (
+          !challenge ||
+          challenge.purpose !== 'link_phone' ||
+          challenge.userId !== req.user.id
+        ) {
+          return res.status(400).json({
+            success: false,
+            error: 'Demande de code introuvable. Demandez un nouveau code.',
+            code: 'challenge_not_found',
+          });
+        }
+        const verified = await verifyPhoneChallenge(res, { req, challenge });
+        if (!verified) return undefined;
+
+        const linked = await store.linkPhoneToUser({
+          userId: req.user.id,
+          phone: verified.phone,
+        });
+        await recordAuthAudit({
+          action: 'auth.phone_linked',
+          targetId: maskPhone(linked.phone),
+          auditPath: '/auth/phone/link/verify-code',
+          details: { phone: maskPhone(linked.phone) },
+        });
+        return res.json({
+          success: true,
+          userId: linked.userId,
+          phone: linked.phone,
+          email: linked.email ?? null,
+        });
+      } catch (error) {
+        return next(error);
+      }
+    },
+  );
+
+  router.post(
+    '/auth/email/link/request-code',
+    requireAuth,
+    async (req, res, next) => {
+      try {
+        const realSender = email && email.name !== 'dev' ? email : null;
+        const allowDev =
+          process.env.NODE_ENV !== 'production' &&
+          process.env.EMAIL_DEV_MODE === '1';
+        if (!realSender && !exposeCodes && !allowDev) {
+          return res.status(503).json({
+            success: false,
+            error: 'Envoi d’e-mail indisponible. Réessayez plus tard.',
+            code: 'email_unavailable',
+          });
+        }
+
+        const { email: address, code } = await store.requestEmailLinkCode(
+          req.user.id,
+          req.body?.email,
+        );
+
+        if (realSender) {
+          try {
+            await realSender.send({
+              to: address,
+              subject: linkEmailSubject(),
+              text: linkEmailText(code),
+              html: linkEmailHtml(code),
+            });
+          } catch (error) {
+            console.error(
+              '[email] envoi du code de liaison impossible :',
+              error.message,
+            );
+            return res.status(502).json({
+              success: false,
+              error:
+                'L’e-mail n’a pas pu être envoyé. Réessayez dans un instant.',
+              code: 'email_send_failed',
+            });
+          }
+        }
+
+        await recordAuthAudit({
+          action: 'auth.email_link_requested',
+          targetId: maskEmail(address),
+          auditPath: '/auth/email/link/request-code',
+          details: { email: maskEmail(address), channel: 'EMAIL' },
+        });
+
+        const response = {
+          success: true,
+          email: address,
+          message: realSender
+            ? 'Code envoyé par e-mail'
+            : 'Mode test backend',
+        };
+        if ((exposeCodes || allowDev) && !realSender) response.devCode = code;
+        return res.json(response);
+      } catch (error) {
+        return next(error);
+      }
+    },
+  );
+
+  router.post(
+    '/auth/email/link/verify-code',
+    requireAuth,
+    async (req, res, next) => {
+      try {
+        const result = await store.verifyEmailLinkCode(
+          req.user.id,
+          req.body?.email,
+          req.body?.code,
+        );
+        await recordAuthAudit({
+          action: 'auth.email_linked',
+          targetId: maskEmail(result.email),
+          auditPath: '/auth/email/link/verify-code',
+          details: { email: maskEmail(result.email) },
+        });
+        return res.json({
+          success: true,
+          userId: result.userId,
+          email: result.email,
+        });
+      } catch (error) {
+        return next(error);
+      }
+    },
+  );
 
   // --- Authentification Firebase (e-mail + mot de passe) -------------------
   //
@@ -745,6 +1268,7 @@ function createApi({
       success: true,
       userId: req.user.id,
       phone: req.user.phone ?? null,
+      linkedPhone: req.user.linkedPhone ?? null,
       email: req.user.email ?? null,
       displayName: req.user.displayName,
       balanceGNF: req.user.balanceGNF,
@@ -1205,6 +1729,10 @@ function createApi({
         amountGNF: Math.abs(Number(transaction.amountGNF)),
         currency: 'GNF',
         phoneNumber: transaction.phoneNumber ?? undefined,
+        // Opérateur facultatif : l'application joueur ne l'envoie pas encore ;
+        // l'agrégateur interne s'en sert pour router le décaissement (Orange
+        // Money uniquement) et retomber en validation manuelle sinon.
+        operator: req.body?.operator ?? undefined,
       });
     } catch (error) {
       if (!(error instanceof ApiError)) {
@@ -1620,7 +2148,15 @@ function createApi({
       res.json({
         success: true,
         bets: entries.map(({ bet, match, matches }) =>
-          football.serializeFootballBet(bet, { match, matchesById: matches }),
+          football.serializeFootballBet(bet, {
+            match,
+            matchesById: matches,
+            cashoutOfferGNF: football.cashoutOfferGNF({
+              bet,
+              match,
+              matchesById: matches,
+            }),
+          }),
         ),
         balanceGNF,
       });
@@ -1666,6 +2202,61 @@ function createApi({
         }),
         newBalanceGNF: stored.balanceGNF,
         duplicated: stored.duplicated,
+      });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // Cashout d'un pari football (simple ou combiné) en attente : le serveur
+  // recalcule l'offre au moment de l'encaissement, jamais le client.
+  router.post(
+    '/football/bets/:id/cashout',
+    requireAuth,
+    requireGame('football'),
+    async (req, res, next) => {
+      try {
+        const stored = await store.cashoutFootballBet({
+          userId: req.user.id,
+          betId: req.params.id,
+          idempotencyKey: idempotencyKeyOf(req),
+        });
+        res.json({
+          success: true,
+          bet: football.serializeFootballBet(stored.bet, {
+            match: stored.match,
+            matchesById: stored.matches,
+          }),
+          amountGNF: stored.bet.payoutGNF,
+          newBalanceGNF: stored.balanceGNF,
+          balanceGNF: stored.balanceGNF,
+          transaction: stored.transaction
+            ? serializeTransaction(stored.transaction)
+            : null,
+          duplicated: stored.duplicated,
+          message: stored.duplicated
+            ? 'Pari déjà encaissé'
+            : 'Pari encaissé (cashout)',
+        });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  // Code promo : un joueur connecté saisit un code actif pour recevoir un
+  // crédit unique sur son portefeuille (journalisé en `promo_code`).
+  router.post('/promo/redeem', requireAuth, async (req, res, next) => {
+    try {
+      const result = await store.redeemPromoCode(req.user.id, req.body?.code);
+      res.json({
+        success: true,
+        promo: result.promo,
+        amountGNF: result.promo.amountGNF,
+        balanceGNF: result.balanceGNF,
+        newBalanceGNF: result.balanceGNF,
+        transaction: serializeTransaction(result.transaction),
+        message: `Code promo appliqué : +${result.promo.amountGNF} GNF`,
       });
     } catch (error) {
       next(error);
@@ -2137,6 +2728,9 @@ function createApi({
         status: req.query.status ?? 'all',
         limit: req.query.limit,
         sport: req.query.sport ?? null,
+        // L'administration garde tout l'historique des matchs réglés, même
+        // après leur sortie de la liste publique « Terminés » (24 h).
+        includeArchivedSettled: true,
       });
       res.json({
         success: true,
@@ -2212,7 +2806,13 @@ function createApi({
               totals: match.markets.totals,
               handicap: match.markets.handicap,
               drawNoBet: match.markets.drawNoBet,
+              btts: match.markets.btts,
+              oddEven: match.markets.oddEven,
+              firstHalfResult: match.markets.firstHalfResult,
+              goalsBands: match.markets.goalsBands,
             },
+            liveBettingEnabled: match.liveBettingEnabled,
+            cashoutEnabled: match.cashoutEnabled,
           },
         });
         res.status(201).json({
@@ -2272,6 +2872,11 @@ function createApi({
             ...football.serializeFootballBet(bet, {
               match,
               matchesById: matches,
+              cashoutOfferGNF: football.cashoutOfferGNF({
+                bet,
+                match,
+                matchesById: matches,
+              }),
             }),
             displayName: displayName ?? null,
           })),
@@ -2318,10 +2923,13 @@ function createApi({
         const result = await store.settleFootballMatch(req.params.id, {
           homeGoals: req.body?.homeGoals,
           awayGoals: req.body?.awayGoals,
+          halfTimeHomeGoals: req.body?.halfTimeHomeGoals,
+          halfTimeAwayGoals: req.body?.halfTimeAwayGoals,
         });
         await recordAudit(req, res, {
           details: {
             score: result.match.score,
+            halfTimeScore: result.match.halfTimeScore ?? null,
             settledBets: result.settledBets,
             wonBets: result.wonBets,
             lostBets: result.lostBets,
@@ -2417,6 +3025,77 @@ function createApi({
           success: true,
           match: football.serializeFootballMatch(result.match),
           message: 'Score en direct mis à jour',
+        });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  // --- Administration : codes promo ---------------------------------------
+
+  router.get('/admin/promos', requireAdmin, async (req, res, next) => {
+    try {
+      const promos = await store.listPromoCodes();
+      res.json({ success: true, promos });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post(
+    '/admin/promos',
+    requireAdmin,
+    auditAdmin('promo.create', 'promo'),
+    async (req, res, next) => {
+      try {
+        const promo = await store.createPromoCode(req.body ?? {});
+        if (res.locals.audit) res.locals.audit.targetId = promo.code;
+        await recordAudit(req, res, {
+          statusCode: 201,
+          details: {
+            code: promo.code,
+            amountGNF: promo.amountGNF,
+            maxRedemptions: promo.maxRedemptions,
+            active: promo.active,
+            expiresAt: iso(promo.expiresAt),
+          },
+        });
+        res.status(201).json({
+          success: true,
+          promo,
+          message: 'Code promo créé',
+        });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.patch(
+    '/admin/promos/:code',
+    requireAdmin,
+    auditAdmin('promo.update', 'promo'),
+    async (req, res, next) => {
+      try {
+        const promo = await store.updatePromoCode(
+          req.params.code,
+          req.body ?? {},
+        );
+        if (res.locals.audit) res.locals.audit.targetId = promo.code;
+        await recordAudit(req, res, {
+          details: {
+            code: promo.code,
+            amountGNF: promo.amountGNF,
+            maxRedemptions: promo.maxRedemptions,
+            active: promo.active,
+            expiresAt: iso(promo.expiresAt),
+          },
+        });
+        res.json({
+          success: true,
+          promo,
+          message: 'Code promo mis à jour',
         });
       } catch (error) {
         next(error);

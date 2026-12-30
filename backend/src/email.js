@@ -327,6 +327,66 @@ function loginEmailHtml(code) {
 </html>`;
 }
 
+function linkEmailSubject() {
+  return 'WinnerLife — confirmez votre adresse e-mail';
+}
+
+function linkEmailText(code) {
+  return [
+    'Bonjour,',
+    '',
+    `Votre code WinnerLife pour associer cette adresse e-mail à votre compte est : ${code}`,
+    '',
+    'Il est valable 10 minutes. Ne le partagez jamais, même avec le support WinnerLife.',
+    '',
+    'Si vous n’êtes pas à l’origine de cette demande, ignorez cet e-mail.',
+  ].join('\n');
+}
+
+function linkEmailHtml(code) {
+  const safeCode = String(code ?? '').replace(/[^0-9]/g, '');
+  return `<!doctype html>
+<html lang="fr">
+  <body style="margin:0;padding:0;background:#0b0912;font-family:Arial,Helvetica,sans-serif;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#0b0912;padding:32px 16px;">
+      <tr>
+        <td align="center">
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:520px;background:#151021;border:1px solid #3a2c14;border-radius:20px;overflow:hidden;">
+            <tr>
+              <td style="padding:28px 32px 8px 32px;text-align:center;">
+                <div style="display:inline-block;width:56px;height:56px;line-height:56px;border-radius:16px;background:#e8b44a;color:#21180a;font-size:30px;font-weight:900;">W</div>
+                <div style="margin-top:14px;color:#f5ede0;font-size:20px;font-weight:900;letter-spacing:4px;">WINNERLIFE</div>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:24px 32px 8px 32px;color:#f5ede0;font-size:15px;line-height:1.6;">
+                Bonjour,<br />
+                Voici votre code pour associer cette adresse e-mail à votre compte WinnerLife :
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:16px 32px;">
+                <div style="background:#0f0b18;border:1px dashed #e8b44a;border-radius:14px;padding:18px;text-align:center;color:#f5ede0;font-size:34px;font-weight:900;letter-spacing:12px;">${safeCode}</div>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:0 32px 28px 32px;color:#b9af9f;font-size:13px;line-height:1.6;">
+                Ce code est valable <strong style="color:#f5ede0;">10 minutes</strong>.
+                Ne le partagez jamais, même avec le support WinnerLife.<br /><br />
+                Si vous n’êtes pas à l’origine de cette demande, ignorez cet e-mail.
+              </td>
+            </tr>
+          </table>
+          <div style="max-width:520px;margin-top:16px;color:#6f685d;font-size:11px;line-height:1.5;">
+            E-mail automatique — merci de ne pas y répondre.
+          </div>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>`;
+}
+
 module.exports = {
   EmailError,
   createEmailSender,
@@ -334,4 +394,7 @@ module.exports = {
   loginEmailSubject,
   loginEmailText,
   loginEmailHtml,
+  linkEmailSubject,
+  linkEmailText,
+  linkEmailHtml,
 };

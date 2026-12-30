@@ -7,6 +7,7 @@ import '../api_service.dart';
 import '../casino/casino_common.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
+import 'competition_identity.dart';
 import 'football_combo_sheet.dart';
 import 'football_logic.dart';
 import 'football_match_screen.dart';
@@ -64,6 +65,13 @@ class _FootballScreenState extends State<FootballScreen>
   bool _silentRefreshing = false;
   DateTime? _lastUpdated;
   String? _openingBetId;
+
+  /// Pari en cours d'encaissement (cashout) : un seul à la fois.
+  String? _cashingOutBetId;
+
+  /// Clé d'idempotence par pari, conservée tant que la requête n'a pas
+  /// abouti : un renvoi après coupure réseau ne peut pas créditer deux fois.
+  final Map<String, String> _cashoutKeys = {};
 
   /// Panier de sélections du coupon partagé avec l'accueil, l'onglet Coupon
   /// et les fiches match : une sélection ajoutée ici se retrouve partout.
@@ -298,6 +306,89 @@ class _FootballScreenState extends State<FootballScreen>
     }
     _showMessage(message);
     await _silentRefresh();
+  }
+
+  /// Encaisse un pari en attente au montant calculé par le serveur.
+  ///
+  /// L'offre affichée peut avoir changé (score en direct) : le montant qui fait
+  /// foi est toujours celui renvoyé par le serveur. Un rejeu sur un pari déjà
+  /// encaissé ne crédite jamais deux fois.
+  Future<void> _cashoutBet(FootballBet bet) async {
+    if (_cashingOutBetId != null || !bet.canCashout) return;
+    final offer = bet.cashoutOfferGNF ?? 0;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Encaisser ce pari ?'),
+        content: Text(
+          'Vous recevez ${formatGnf(offer)} tout de suite et le pari est '
+          'clôturé : le résultat du match ne compte plus pour lui.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Annuler'),
+          ),
+          FilledButton(
+            key: const Key('football-cashout-confirm'),
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Encaisser'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _cashingOutBetId = bet.id);
+    final key = _cashoutKeys.putIfAbsent(
+      bet.id,
+      () => ApiService.newIdempotencyKey('cashout'),
+    );
+    Map<String, dynamic> response;
+    try {
+      response = await ApiService.cashoutFootballBet(
+        bet.id,
+        idempotencyKey: key,
+      );
+    } catch (_) {
+      response = const {
+        'success': false,
+        'error': 'Connexion au serveur impossible. Vérifiez votre réseau.',
+      };
+    }
+    if (!mounted) return;
+    if (response['success'] == true) {
+      _cashoutKeys.remove(bet.id);
+      final rawAmount = response['amountGNF'];
+      final credited = rawAmount is num ? rawAmount.toInt() : offer;
+      final updated = FootballBet.fromJson(response['bet']);
+      final rawBalance = response['newBalanceGNF'];
+      setState(() {
+        _cashingOutBetId = null;
+        if (rawBalance is num) _balance = rawBalance.toInt();
+        if (updated != null) {
+          _myBets = [
+            for (final item in _myBets)
+              if (item.id == bet.id) updated else item,
+          ];
+        }
+      });
+      HapticFeedback.lightImpact();
+      _showMessage('Cashout effectué : +${formatGnf(credited)} crédités.');
+      await _silentRefresh();
+      return;
+    }
+    setState(() => _cashingOutBetId = null);
+    final code = response['code'];
+    if (code == 'cashout_unavailable' ||
+        code == 'bet_not_cashable' ||
+        code == 'bet_not_found') {
+      // Offre périmée ou pari déjà réglé : on rafraîchit l'offre réelle.
+      _cashoutKeys.remove(bet.id);
+      _showMessage('${response['error'] ?? 'Cashout indisponible pour ce pari.'}');
+      await _silentRefresh();
+      return;
+    }
+    _showMessage('${response['error'] ?? 'Cashout impossible. Réessayez.'}');
   }
 
   /// Ouvre la fiche d'un match depuis un pari de l'onglet « Mes paris ».
@@ -563,6 +654,7 @@ class _FootballScreenState extends State<FootballScreen>
   List<Widget> _matchesTab() {
     final visible = _visibleMatches;
     final competition = _competitionFilter;
+    final competitionInfo = competitionIdentityFor(competition);
     return [
       if (competition != null) ...[
         Container(
@@ -574,11 +666,18 @@ class _FootballScreenState extends State<FootballScreen>
           ),
           child: Row(
             children: [
-              const Icon(
-                Icons.emoji_events_outlined,
-                color: AppColors.gold,
-                size: 18,
-              ),
+              if (competitionInfo == null)
+                const Icon(
+                  Icons.emoji_events_outlined,
+                  color: AppColors.gold,
+                  size: 18,
+                )
+              else
+                CompetitionEmblem(
+                  key: const Key('football-competition-emblem'),
+                  identity: competitionInfo,
+                  size: 30,
+                ),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
@@ -787,6 +886,10 @@ class _FootballScreenState extends State<FootballScreen>
                 opening: _openingBetId == bet.id,
                 onOpenMatch: _openingBetId == null
                     ? () => _openBetMatch(bet)
+                    : null,
+                cashingOut: _cashingOutBetId == bet.id,
+                onCashout: _cashingOutBetId == null && bet.canCashout
+                    ? () => _cashoutBet(bet)
                     : null,
               ),
             ),
@@ -1153,6 +1256,7 @@ class _FootballMatchCard extends StatelessWidget {
     final List<({String code, FootballSelectionOption option})> quickOdds = open
         ? footballQuick1x2(match)
         : const [];
+    final competitionInfo = competitionIdentityFor(match.competition);
     return Material(
       color: AppColors.surface,
       borderRadius: BorderRadius.circular(20),
@@ -1196,6 +1300,16 @@ class _FootballMatchCard extends StatelessWidget {
                                 fontWeight: FontWeight.w900,
                               ),
                             ),
+                          ),
+                          const SizedBox(width: 6),
+                        ],
+                        if (competitionInfo != null) ...[
+                          CompetitionEmblem(
+                            key: Key(
+                              'football-card-competition-emblem-${match.id}',
+                            ),
+                            identity: competitionInfo,
+                            size: 20,
                           ),
                           const SizedBox(width: 6),
                         ],
@@ -1417,11 +1531,15 @@ class _FootballBetCard extends StatelessWidget {
     required this.bet,
     required this.opening,
     required this.onOpenMatch,
+    required this.cashingOut,
+    required this.onCashout,
   });
 
   final FootballBet bet;
   final bool opening;
+  final bool cashingOut;
   final VoidCallback? onOpenMatch;
+  final VoidCallback? onCashout;
 
   @override
   Widget build(BuildContext context) {
@@ -1430,6 +1548,7 @@ class _FootballBetCard extends StatelessWidget {
       'won' => 'Gain crédité : +${formatGnf(bet.payoutGNF)}',
       'lost' => 'Mise perdue : ${formatGnf(bet.netGNF)}',
       'refunded' => 'Mise remboursée : ${formatGnf(bet.payoutGNF)}',
+      'cashed_out' => 'Encaissé via cashout : +${formatGnf(bet.payoutGNF)}',
       _ => 'Gain potentiel : ${formatGnf(bet.potentialPayoutGNF)}',
     };
     final combo = bet.isCombo;
@@ -1440,7 +1559,11 @@ class _FootballBetCard extends StatelessWidget {
     final meta = [
       if (competition.isNotEmpty) competition,
       if (created.isNotEmpty) created,
+      if (bet.isLive) 'Pari en direct',
     ].join(' · ');
+    final comboMeta = bet.isLive
+        ? (created.isEmpty ? 'Pari en direct' : '$created · Pari en direct')
+        : created;
 
     return Container(
       padding: const EdgeInsets.all(14),
@@ -1521,10 +1644,10 @@ class _FootballBetCard extends StatelessWidget {
               ],
             ),
           ],
-          if (combo ? created.isNotEmpty : meta.isNotEmpty) ...[
+          if (combo ? comboMeta.isNotEmpty : meta.isNotEmpty) ...[
             const SizedBox(height: 6),
             Text(
-              combo ? created : meta,
+              combo ? comboMeta : meta,
               style: const TextStyle(color: AppColors.muted, fontSize: 11),
             ),
           ],
@@ -1594,6 +1717,26 @@ class _FootballBetCard extends StatelessWidget {
               ],
             ),
           ),
+          if (bet.canCashout) ...[
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                key: Key('football-cashout-${bet.id}'),
+                onPressed: cashingOut ? null : onCashout,
+                icon: cashingOut
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.payments_rounded, size: 18),
+                label: Text(
+                  'Cashout · ${formatGnf(bet.cashoutOfferGNF ?? 0)}',
+                ),
+              ),
+            ),
+          ],
           if (!combo && bet.matchId.isNotEmpty) ...[
             const SizedBox(height: 8),
             Align(

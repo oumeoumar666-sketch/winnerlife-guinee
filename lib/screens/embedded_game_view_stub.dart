@@ -5,8 +5,8 @@ import '../theme/app_theme.dart';
 
 /// Repli pour les plateformes sans WebView ni DOM (cas rare) : le jeu s'ouvre
 /// dans le navigateur du système.
-class GDevelopGameView extends StatelessWidget {
-  const GDevelopGameView({
+class EmbeddedGameView extends StatelessWidget {
+  const EmbeddedGameView({
     super.key,
     required this.url,
     required this.onBridgeMessage,

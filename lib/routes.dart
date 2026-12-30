@@ -3,13 +3,16 @@
 /// Ce fichier ne dépend d'aucun écran : il peut être importé partout sans
 /// créer de cycle entre les pages et le générateur de routes.
 class AppRoutes {
+  static const String demo = '/demo';
   static const String auth = '/auth';
+  static const String legal = '/legal';
   static const String kyc = '/kyc';
   static const String home = '/home';
   static const String wallet = '/wallet';
   static const String settings = '/settings';
   static const String history = '/history';
   static const String leaderboard = '/leaderboard';
+  static const String tournaments = '/tournaments';
   static const String tournament = '/tournament';
   static const String gameRoom = '/game-room';
   static const String onlineChess = '/games/chess-online';
@@ -46,9 +49,9 @@ class OnlineChessArgs {
   final int? perMoveMs;
 }
 
-/// Arguments d'un jeu HTML5 embarqué (GDevelop).
-class GDevelopArgs {
-  const GDevelopArgs({required this.title, required this.url});
+/// Arguments d'un jeu HTML5 / WebGL embarqué (GDevelop).
+class EmbeddedGameArgs {
+  const EmbeddedGameArgs({required this.title, required this.url});
 
   final String title;
   final String url;

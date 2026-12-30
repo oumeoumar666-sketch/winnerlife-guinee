@@ -111,6 +111,19 @@ class GamesScreen extends StatelessWidget {
             },
           ),
           const SizedBox(height: 26),
+          const SectionHeader(title: 'Tournois'),
+          const SizedBox(height: 12),
+          _GameModeCard(
+            key: const Key('games-tournaments'),
+            icon: Icons.emoji_events_rounded,
+            accent: AppColors.gold,
+            title: 'Tournois WinnerLife',
+            subtitle:
+                'Échecs, roulette et machines à sous — inscription en GNF',
+            tag: 'GNF',
+            onTap: () => Navigator.pushNamed(context, AppRoutes.tournaments),
+          ),
+          const SizedBox(height: 26),
           const SectionHeader(title: 'Paris sportifs'),
           const SizedBox(height: 12),
           _GameModeCard(
@@ -167,6 +180,7 @@ class GamesScreen extends StatelessWidget {
 
 class _GameModeCard extends StatelessWidget {
   const _GameModeCard({
+    super.key,
     required this.icon,
     required this.accent,
     required this.title,

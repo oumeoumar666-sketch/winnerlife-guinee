@@ -5,7 +5,7 @@ cd /d "%~dp0..\backend"
 set PORT=3000
 set ADMIN_TOKEN=admin-test
 if not defined DATABASE_URL set DATABASE_URL=postgresql://winnerlife:winnerlife_local@127.0.0.1:5432/winnerlife
-if not defined ORANGE_MERCHANT_NUMBER set ORANGE_MERCHANT_NUMBER=625339916
+if not defined ORANGE_MERCHANT_NUMBER set ORANGE_MERCHANT_NUMBER=610828649
 if not defined KYC_REQUIRED set KYC_REQUIRED=1
 title WinnerLife backend local - PostgreSQL - port 3000
 call "%~dp0start-postgres-local.bat"

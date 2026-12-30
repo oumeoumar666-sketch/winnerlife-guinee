@@ -283,28 +283,34 @@ class CasinoResultCard extends StatelessWidget {
                   style: const TextStyle(fontSize: 12, color: AppColors.muted),
                 ),
                 const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Text(
-                      payoutGNF > 0
-                          ? 'Gain : +${formatGnf(payoutGNF)}'
-                          : 'Mise perdue : ${formatGnf(netGNF)}',
-                      style: TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 13,
-                        color: foreground,
-                      ),
-                    ),
-                    const Spacer(),
-                    if (newBalanceGNF != null)
+                SizedBox(
+                  width: double.infinity,
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    runSpacing: 2,
+                    children: [
                       Text(
-                        'Solde : ${formatGnf(newBalanceGNF)}',
-                        style: const TextStyle(
-                          fontSize: 11,
-                          color: AppColors.muted,
+                        payoutGNF > 0
+                            ? 'Gain : +${formatGnf(payoutGNF)}'
+                            : 'Mise perdue : ${formatGnf(netGNF)}',
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 13,
+                          color: foreground,
                         ),
                       ),
-                  ],
+                      if (newBalanceGNF != null)
+                        Text(
+                          'Solde : ${formatGnf(newBalanceGNF)}',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: AppColors.muted,
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
               ],
             ),

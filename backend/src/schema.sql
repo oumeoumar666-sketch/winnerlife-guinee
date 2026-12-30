@@ -235,6 +235,49 @@ create index if not exists login_codes_phone_idx
 create index if not exists login_codes_email_idx
   on login_codes (email, created_at desc);
 
+-- Connexion / inscription par téléphone via Sakitoo SMS.
+-- Le code OTP est généré et vérifié par Sakitoo : aucune empreinte de code
+-- n'est stockée ici. La ligne garde le défi interne (`id` renvoyé au client)
+-- et l'identifiant Sakitoo (`provider_otp_id`), qui ne quitte jamais le serveur.
+-- `purpose` : login (connexion ou création automatique) | link_phone (ajout ou
+-- changement du numéro d'un compte déjà connecté, `user_id` renseigné).
+create table if not exists phone_otps (
+  id              text primary key,
+  user_id         text references users(id) on delete cascade,
+  purpose         text not null,
+  phone           text not null,
+  provider        text not null default 'sakitoo',
+  provider_otp_id text not null,
+  expires_at      timestamptz not null,
+  consumed_at     timestamptz,
+  created_at      timestamptz not null default now()
+);
+
+create index if not exists phone_otps_phone_idx
+  on phone_otps (phone, created_at desc);
+
+create index if not exists phone_otps_user_idx
+  on phone_otps (user_id, created_at desc);
+
+-- Codes de vérification pour rattacher une adresse e-mail à un compte
+-- (compte créé par téléphone) ou en changer. Table séparée de `login_codes` :
+-- un code de liaison ne doit jamais pouvoir ouvrir une session de connexion.
+create table if not exists email_link_codes (
+  id          text primary key,
+  user_id     text not null references users(id) on delete cascade,
+  email       text not null,
+  code_hash   text not null,
+  expires_at  timestamptz not null,
+  consumed_at timestamptz,
+  created_at  timestamptz not null default now()
+);
+
+create index if not exists email_link_codes_user_idx
+  on email_link_codes (user_id, created_at desc);
+
+create index if not exists email_link_codes_email_idx
+  on email_link_codes (email, created_at desc);
+
 -- Journal d'audit des actions d'administration. Il est en ajout seul :
 -- aucune route ne le modifie ni ne le supprime. `details` garde une trace
 -- utile (montants, motif, identifiants) sans jamais stocker le jeton admin.
@@ -301,9 +344,26 @@ create table if not exists football_matches (
   handicap_home_odds_milli int,
   handicap_away_odds_milli int,
   draw_no_bet_home_odds_milli int,
-  draw_no_bet_away_odds_milli int,
+  btts_enabled            boolean not null default false,
+  odd_even_enabled        boolean not null default false,
+  first_half_result_enabled boolean not null default false,
+  goals_bands_enabled     boolean not null default false,
+  btts_yes_odds_milli     int,
+  btts_no_odds_milli      int,
+  odd_odds_milli          int,
+  even_odds_milli         int,
+  first_half_home_odds_milli int,
+  first_half_draw_odds_milli int,
+  first_half_away_odds_milli int,
+  goals_0to1_odds_milli   int,
+  goals_2to3_odds_milli   int,
+  goals_4plus_odds_milli  int,
+  live_betting_enabled    boolean not null default false,
+  cashout_enabled         boolean not null default true,
   home_goals              int,
   away_goals              int,
+  half_time_home_goals    int,
+  half_time_away_goals    int,
   cancel_reason           text,
   source                  text,
   external_id             text,
@@ -343,6 +403,30 @@ alter table football_matches add column if not exists draw_no_bet_home_odds_mill
 alter table football_matches add column if not exists draw_no_bet_away_odds_milli int;
 alter table football_matches add column if not exists home_team_logo text;
 alter table football_matches add column if not exists away_team_logo text;
+alter table football_matches
+  add column if not exists btts_enabled boolean not null default false;
+alter table football_matches
+  add column if not exists odd_even_enabled boolean not null default false;
+alter table football_matches
+  add column if not exists first_half_result_enabled boolean not null default false;
+alter table football_matches
+  add column if not exists goals_bands_enabled boolean not null default false;
+alter table football_matches add column if not exists btts_yes_odds_milli int;
+alter table football_matches add column if not exists btts_no_odds_milli int;
+alter table football_matches add column if not exists odd_odds_milli int;
+alter table football_matches add column if not exists even_odds_milli int;
+alter table football_matches add column if not exists first_half_home_odds_milli int;
+alter table football_matches add column if not exists first_half_draw_odds_milli int;
+alter table football_matches add column if not exists first_half_away_odds_milli int;
+alter table football_matches add column if not exists goals_0to1_odds_milli int;
+alter table football_matches add column if not exists goals_2to3_odds_milli int;
+alter table football_matches add column if not exists goals_4plus_odds_milli int;
+alter table football_matches
+  add column if not exists live_betting_enabled boolean not null default false;
+alter table football_matches
+  add column if not exists cashout_enabled boolean not null default true;
+alter table football_matches add column if not exists half_time_home_goals int;
+alter table football_matches add column if not exists half_time_away_goals int;
 
 create index if not exists football_matches_status_idx
   on football_matches (status, starts_at);
@@ -362,10 +446,11 @@ create table if not exists football_bets (
   odds_milli            int not null check (odds_milli >= 1010),
   line_milli            int,
   stake_gnf             bigint not null check (stake_gnf > 0),
-  status                text not null default 'pending', -- pending | won | lost | refunded
+  status                text not null default 'pending', -- pending | won | lost | refunded | cashed_out
   payout_gnf            bigint not null default 0 check (payout_gnf >= 0),
   net_gnf               bigint not null default 0,
   balance_after_gnf     bigint not null default 0 check (balance_after_gnf >= 0),
+  is_live               boolean not null default false,
   transaction_id        text references transactions(id),
   payout_transaction_id text references transactions(id),
   idempotency_key       text not null,
@@ -373,6 +458,9 @@ create table if not exists football_bets (
   settled_at            timestamptz,
   constraint football_bets_idempotency unique (user_id, idempotency_key)
 );
+
+alter table football_bets
+  add column if not exists is_live boolean not null default false;
 
 create index if not exists football_bets_user_idx
   on football_bets (user_id, created_at desc);
@@ -393,10 +481,11 @@ create table if not exists football_combo_bets (
   -- annulées et ramenée à 1,00 (1000) si toutes les jambes sont annulées.
   odds_milli            int not null check (odds_milli >= 1000),
   stake_gnf             bigint not null check (stake_gnf > 0),
-  status                text not null default 'pending', -- pending | won | lost | refunded
+  status                text not null default 'pending', -- pending | won | lost | refunded | cashed_out
   payout_gnf            bigint not null default 0 check (payout_gnf >= 0),
   net_gnf               bigint not null default 0,
   balance_after_gnf     bigint not null default 0 check (balance_after_gnf >= 0),
+  is_live               boolean not null default false,
   transaction_id        text references transactions(id),
   payout_transaction_id text references transactions(id),
   idempotency_key       text not null,
@@ -405,6 +494,9 @@ create table if not exists football_combo_bets (
   settled_by_match_id   text,
   constraint football_combo_bets_idempotency unique (user_id, idempotency_key)
 );
+
+alter table football_combo_bets
+  add column if not exists is_live boolean not null default false;
 
 create index if not exists football_combo_bets_user_idx
   on football_combo_bets (user_id, created_at desc);
@@ -431,6 +523,35 @@ create table if not exists football_combo_legs (
 create index if not exists football_combo_legs_match_idx
   on football_combo_legs (match_id, status);
 
+-- Codes promo : créés par l'administration, chaque joueur ne peut en
+-- utiliser qu'un seul par code (contrainte unique sur le couple). Le crédit
+-- correspondant est tracé dans `transactions` (kind = 'promo_code').
+-- Le bonus d'inscription est tracé avec la clé d'idempotence 'signup_bonus'
+-- et la clé métier `kind = 'signup_bonus'`.
+create table if not exists promo_codes (
+  code              text primary key,
+  amount_gnf        bigint not null check (amount_gnf > 0),
+  max_redemptions   int check (max_redemptions is null or max_redemptions > 0),
+  redemption_count  int not null default 0 check (redemption_count >= 0),
+  active            boolean not null default true,
+  expires_at        timestamptz,
+  created_at        timestamptz not null default now(),
+  updated_at        timestamptz not null default now()
+);
+
+create table if not exists promo_redemptions (
+  id              text primary key,
+  code            text not null references promo_codes(code) on delete cascade,
+  user_id         text not null references users(id) on delete cascade,
+  amount_gnf      bigint not null check (amount_gnf > 0),
+  transaction_id  text references transactions(id),
+  created_at      timestamptz not null default now(),
+  constraint promo_redemptions_user_code_unique unique (user_id, code)
+);
+
+create index if not exists promo_redemptions_user_idx
+  on promo_redemptions (user_id, created_at desc);
+
 -- Réglages globaux de l'application joueur, pilotés depuis Gestion
 -- WinnerLife : maintenance, activation des jeux et annonce affichée à
 -- l'accueil. Une seule ligne (`id = 'default'`) ; l'absence de ligne
@@ -450,3 +571,78 @@ create table if not exists app_settings (
 insert into tournaments (id, name, game, format, entry_fee_gnf, max_players, rounds, move_time_ms, status)
 values ('chess_tournoi_1', 'Échecs — Tournoi Pro', 'chess', 'swiss', 10000, 32, 5, 60000, 'open')
 on conflict (id) do nothing;
+
+-- Agrégateur de paiements interne au backend (Orange Money, MTN MoMo, sandbox).
+-- Le backend reste l'unique autorité du portefeuille (table transactions) :
+-- ces tables ne font que suivre les intentions de paiement, leurs événements,
+-- les webhooks opérateurs reçus et l'historique des rapprochements.
+create table if not exists payment_intents (
+  id                       text primary key,
+  reference                text not null unique,
+  kind                     text not null check (kind in ('deposit', 'withdrawal')),
+  transaction_id           text not null unique,
+  user_id                  text not null,
+  amount_gnf               bigint not null check (amount_gnf > 0),
+  currency                 text not null default 'GNF',
+  phone_number             text,
+  operator                 text,
+  provider                 text not null,
+  provider_ref             text,
+  provider_token           text,
+  status                   text not null,
+  failure_code             text,
+  failure_message          text,
+  instructions_json        text,
+  payment_url              text,
+  metadata_json            text,
+  callback_status          text not null default 'none',
+  callback_attempts        integer not null default 0,
+  callback_next_attempt_at timestamptz,
+  callback_last_error      text,
+  callback_delivered_at    timestamptz,
+  created_at               timestamptz not null,
+  updated_at               timestamptz not null,
+  expires_at               timestamptz,
+  completed_at             timestamptz
+);
+
+create index if not exists payment_intents_status_idx
+  on payment_intents (status, updated_at);
+create index if not exists payment_intents_kind_idx
+  on payment_intents (kind, created_at desc);
+create index if not exists payment_intents_callback_idx
+  on payment_intents (callback_status, callback_next_attempt_at);
+
+create table if not exists payment_events (
+  id          bigserial primary key,
+  intent_id   text not null,
+  event_type  text not null,
+  message     text,
+  data_json   text,
+  created_at  timestamptz not null
+);
+create index if not exists payment_events_intent_idx
+  on payment_events (intent_id, id desc);
+
+create table if not exists webhook_events (
+  id              bigserial primary key,
+  provider        text not null,
+  event_key       text not null,
+  received_at     timestamptz not null,
+  signature_valid integer not null default 0,
+  payload_json    text,
+  result          text,
+  intent_id       text,
+  constraint webhook_events_provider_event_key_key unique (provider, event_key)
+);
+
+create table if not exists reconciliation_runs (
+  id             text primary key,
+  started_at     timestamptz not null,
+  finished_at    timestamptz,
+  checked        integer not null default 0,
+  updated        integer not null default 0,
+  manual_review  integer not null default 0,
+  errors         integer not null default 0,
+  details_json   text
+);

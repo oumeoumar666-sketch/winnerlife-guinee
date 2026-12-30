@@ -25,8 +25,13 @@ Application Flutter de jeux multijoueur et de tournois en francs guinéens
   l'opérateur déclaré et le résultat ;
 - historique des parties terminées, statistiques personnelles et classement
   général ;
-- tournois chargés depuis l'API, détail et inscription avec débit validé par
-  le serveur ;
+- tournois d'échecs, de roulette et de machines à sous listés dans
+  **Espace jeux → Tournois** et depuis l'accueil : la création, la modification,
+  la clôture et l'annulation sont réservées à l'administrateur dans Gestion
+  WinnerLife (`POST /api/admin/tournaments`, en-tête `x-admin-token`). Le joueur
+  consulte le détail et s'inscrit ; les frais en GNF sont débités une seule
+  fois par le serveur (vérification du solde, de la place et clé
+  d'idempotence), avec écriture `entry_fee` dans le journal `transactions` ;
 - partie d'échecs en ligne arbitrée côté serveur (Socket.IO) : coups, roque,
   prise en passant, promotion, échec et mat et nulles validés par le serveur ;
 - casino en GNF : roulette européenne, machine à sous à trois rouleaux et
@@ -74,13 +79,14 @@ lib/
 │   ├── main_navigation_screen.dart
 │   ├── home_screen.dart
 │   ├── competition_screen.dart
+│   ├── tournaments_screen.dart        # liste joueur des tournois (tous jeux)
 │   ├── tournament_detail_screen.dart
 │   ├── game_history_screen.dart
 │   ├── leaderboard_screen.dart
 │   ├── games_screen.dart
 │   ├── game_room_screen.dart
-│   ├── gdevelop_game_screen.dart      # jeu HTML5 (WebView native / iframe web)
-│   ├── gdevelop_game_view*.dart       # vue par plateforme (io / web / stub)
+│   ├── embedded_game_screen.dart      # jeu HTML5/WebGL embarqué (WebView / iframe)
+│   ├── embedded_game_view*.dart       # vue par plateforme (io / web / stub)
 │   ├── wallet_screen.dart
 │   ├── profile_screen.dart
 │   └── settings_screen.dart
@@ -108,8 +114,15 @@ lib/
 - Hébergement séparé (Firebase Hosting, Netlify, Render Static…) : déployer
   `build\web` et renseigner `CORS_ORIGINS` sur le backend avec les domaines du
   site (vide = toutes les origines).
+- Référencement et pages légales : `web/index.html` (description, Open Graph,
+  `og-image.png` et texte lisible sans JavaScript), `web/robots.txt`,
+  `web/sitemap.xml`, `web/legal.css` et les quatre pages statiques
+  (`mentions-legales.html`, `conditions-utilisation.html`,
+  `politique-confidentialite.html`, `jeu-responsable.html`). Les mêmes textes
+  sont consultables dans l'application (pied de page de la page démo avant
+  connexion, et **Paramètres → Informations légales**).
 - Sur PC, la mise en page reste centrée (640 px de large) sur les grands
-  écrans, la souris fait défiler les listes, et les jeux HTML5 (GDevelop)
+  écrans, la souris fait défiler les listes, et les jeux HTML5/WebGL (GDevelop)
   s'affichent dans une iframe avec repli « ouvrir dans un onglet ».
 
 ### Application iPhone (iOS)
@@ -199,23 +212,28 @@ aussi dans l'application : bouton **Serveur** sur l'écran de connexion, ou
 le téléphone ; inutile de recompiler. Changer de serveur déconnecte le joueur
 (le jeton appartient à l'ancien serveur).
 
-En local, la connexion par e-mail fonctionne sans fournisseur : avec
-`EMAIL_DEV_MODE=1`, le code à 6 chiffres s'affiche dans l'application pour
-permettre les tests. En production, configurez Brevo ou Resend
-(`EMAIL_PROVIDER=brevo`, `EMAIL_FROM` vérifié, `BREVO_API_KEY`) : le code part
-par e-mail et n'est plus jamais renvoyé au client. La connexion SMS reste dans
-l'application mais est désactivée (`SMS_LOGIN_ENABLED=0`) ; l'API Orange peut
-être conservée pour un retour temporaire. Sans fournisseur e-mail, une
-instance publique répond 503 au lieu d'exposer un code.
+**Connexion par téléphone (Sakitoo SMS).** L'écran de connexion et
+d'inscription (`lib/screens/auth_screen.dart`) propose d'abord le numéro de
+téléphone : le backend envoie un code SMS via Sakitoo puis vérifie le code
+auprès de Sakitoo. Un numéro inconnu crée automatiquement le compte. La clé API
+(`SAKITOO_API_KEY`, `sk_live_…` ou `sk_test_…`) reste exclusivement dans les
+variables du backend (Render ou `backend/.env`), jamais dans l'application ni
+dans le build web. Sans clé (`SAKITOO_API_KEY` vide ou
+`SAKITOO_LOGIN_ENABLED=0`), la connexion par téléphone est désactivée
+(`503 sms_unavailable`) et Firebase / e-mail reste le repli. Depuis le profil,
+le joueur peut ensuite lier son e-mail et son téléphone à son compte ; le code
+de liaison e-mail part via Brevo, Resend ou un relais HTTP (`EMAIL_PROVIDER`,
+`EMAIL_FROM`, `BREVO_API_KEY` ou `RESEND_API_KEY`), sans fournisseur la liaison
+répond `503 email_unavailable`.
 
-**Firebase Authentication (actif).** Le projet Firebase `winnerlife-app` est
-configuré et la connexion e-mail / mot de passe est branchée sur l'écran de
-connexion (`lib/screens/auth_screen.dart`). Le backend vérifie lui-même les
-jetons (`POST /api/auth/firebase`) : signature RS256, projet, expiration et
-adresse vérifiée. Le client Flutter (`lib/services/firebase_auth_client.dart`)
-gère connexion, inscription, vérification d'adresse et mot de passe oublié.
-L'OTP par e-mail reste le mode de secours si `FIREBASE_PROJECT_ID` est vide.
-Le guide détaillé se trouve dans `FIREBASE.md`.
+**Firebase Authentication (repli e-mail).** Le projet Firebase
+`winnerlife-app` est configuré et la connexion e-mail / mot de passe reste
+disponible sur l'écran de connexion (`lib/screens/auth_screen.dart`). Le
+backend vérifie lui-même les jetons (`POST /api/auth/firebase`) : signature
+RS256, projet, expiration et adresse vérifiée. Le client Flutter
+(`lib/services/firebase_auth_client.dart`) gère connexion, inscription,
+vérification d'adresse et mot de passe oublié. Le guide détaillé se trouve
+dans `FIREBASE.md`.
 
 Sans `--dart-define`, l'application utiliserait le service Render par défaut
 (actuellement indisponible).
@@ -262,13 +280,23 @@ par le jeton de session :
 
 | Jeu | Route | Corps |
 | --- | --- | --- |
-| Roulette européenne | `POST /api/casino/roulette/bet` | `{ betType, betValue?, amountGNF }` |
+| Roulette européenne | `POST /api/casino/roulette/bet` | `{ bets: [{ betType, betValue?, amountGNF }, …] }` (ou un pari unique `{ betType, betValue?, amountGNF }`) |
 | Machine à sous | `POST /api/casino/slots/spin` | `{ amountGNF }` |
 | Aviator — état | `GET /api/casino/aviator/state` | — |
 | Aviator — mise | `POST /api/casino/aviator/bet` | `{ amountGNF, autoCashout? }` |
 | Aviator — encaissement | `POST /api/casino/aviator/cashout` | — |
 
 `GET /api/casino/config` expose les bornes de mise et les tables de gains.
+
+L'écran **Roulette** reproduit une table européenne complète façon casino en
+ligne : roue animée avec bille, tapis 0–36, chances simples (Rouge, Noir, Pair,
+Impair, 1-18, 19-36), douzaines et colonnes, jetons de 100 à 25 000 GNF et
+historique des derniers tirages. Le joueur pose ses jetons sur autant de cases
+qu'il le souhaite (un appui long retire une case) puis lance la roue : le
+serveur effectue un seul tirage et règle tous les paris du tour dans un même
+mouvement de portefeuille. Un numéro plein paie ×36, une douzaine ou une
+colonne ×3, les chances simples ×2 ; le 0 (vert) fait perdre les paris
+extérieurs. La mise totale d'un tour est plafonnée à 500 000 GNF.
 
 Règles communes :
 
@@ -281,8 +309,9 @@ Règles communes :
 - Aviator publie l'empreinte SHA-256 de la graine avant le vol, révèle la
   graine après le crash et rembourse les mises encore en attente si le serveur
   redémarre ;
-- un seul mouvement de portefeuille `casino_bet` par pari, débit et crédit
-  compris, dans une transaction atomique (mémoire ou PostgreSQL) ;
+- un seul mouvement de portefeuille `casino_bet` par tour de roulette (tous
+  les paris réglés ensemble) ou par pari, débit et crédit compris, dans une
+  transaction atomique (mémoire ou PostgreSQL) ;
 - la roulette est européenne (un seul zéro), la machine à sous a un RTP
   théorique d'environ 96,7 % et Aviator une marge maison de 3 %.
 
@@ -322,6 +351,11 @@ avec le filtre de sport correspondant. Les compétitions d'échecs se trouvent
 dans le jeu **Échecs** (salon de partie), pas dans l'onglet Compétition. Les
 logos officiels des clubs et équipes fournis par ESPN apparaissent sur les
 cartes de match, la fiche, les paris et le combiné (repli neutre sans logo).
+Chaque compétition affiche aussi son **emblème officiel** embarqué dans
+l'application (`assets/competitions/`, source ESPN) : dans l'onglet
+Compétition, le bandeau de filtre, les cartes de match, la fiche match,
+l'accueil et la page démo, avec repli sur le code court (ENG, UCL, NBA…) si
+l'image manque.
 
 La liste des matchs se filtre par statut (à venir, en direct, ouverts,
 clôturés, réglés, annulés), la fiche d'un match affiche les marchés activés
@@ -349,7 +383,7 @@ final et le statut (`En attente`, `Gagné`, `Perdu`, `Annulé`).
 | Route | Accès | Rôle |
 | --- | --- | --- |
 | `GET /api/football/config` | public | Bornes de mise, marchés, sélections acceptés et limites des combinés (`comboMinLegs`, `comboMaxLegs`, `maxComboOdds`). |
-| `GET /api/football/matches?status=upcoming&limit=50` | public | Matchs (`upcoming` = open/closed, `open`, `closed`, `live`, `settled`, `cancelled`, `all`). Chaque match expose `live`, `source`, `externalId`, `aiManaged`. |
+| `GET /api/football/matches?status=upcoming&limit=50` | public | Matchs (`upcoming` = open/closed, `open`, `closed`, `live`, `settled`, `cancelled`, `all`). `settled` ne renvoie que les matchs réglés depuis moins de 24 h (les plus anciens sortent automatiquement de « Terminés »). Chaque match expose `live`, `source`, `externalId`, `aiManaged`. |
 | `GET /api/football/matches/:id` | public | Fiche d'un match : cotes, statut, score final et score en direct éventuels, issue. |
 | `POST /api/football/bets` | joueur | Engage une mise simple (en-tête `Idempotency-Key` obligatoire). |
 | `POST /api/football/combos` | joueur | Engage un pari combiné : `{ selections: [{ matchId, market, selection }], amountGNF }` + `Idempotency-Key` obligatoire. |
@@ -369,6 +403,9 @@ Règles appliquées par le serveur (`backend/src/football.js`,
 - un match suit `open` → `closed` → `live` → `settled`, ou passe `cancelled`
   (y compris depuis `live`) ; un pari n'est accepté que si le match est `open`
   et avant le coup d'envoi (un match `live` refuse la mise `betting_closed`) ;
+- un match `settled` reste affiché dans l'onglet **Terminés** pendant 24 h
+  après son règlement, puis en sort automatiquement ; il n'est pas effacé
+  (fiche du match, historique **Mes paris** et liste administrateur conservés) ;
 - la mise (100 à 500 000 GNF) est débitée immédiatement
   (`transactions.kind = 'football_bet'`) ; rejouer la même requête avec la
   même clé d'idempotence renvoie le pari initial sans second débit ;

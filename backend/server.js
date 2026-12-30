@@ -21,6 +21,7 @@ const { createCors } = require('./src/cors');
 const { createRateLimiter } = require('./src/rate_limit');
 const { createSmsSenderFromEnv } = require('./src/sms');
 const { createEmailSenderFromEnv } = require('./src/email');
+const { createSakitooFromEnv } = require('./src/sakitoo');
 const { createFirebaseFromEnv } = require('./src/firebase_auth');
 const { AviatorEngine, createAviatorRunner } = require('./src/aviator');
 const { createAviatorRealtime } = require('./src/aviator_realtime');
@@ -29,6 +30,14 @@ const { createGamesApi } = require('./src/games_api');
 const { attachRealtime } = require('./src/realtime');
 const { createAiProxy } = require('./src/ai_proxy');
 const { createPaymentsProxy } = require('./src/payments_proxy');
+const { createPaymentAggregator } = require('./src/payments_aggregator');
+const {
+  aggregatorRequested,
+  loadAggregatorConfig,
+} = require('./src/payments_aggregator_config');
+const {
+  createPaymentsAggregatorRoutes,
+} = require('./src/payments_aggregator_routes');
 
 // Délai de grâce après une coupure : une perte de réseau de quelques secondes
 // ne doit pas coûter la partie. Au-delà, le joueur est déclaré forfait.
@@ -54,9 +63,16 @@ async function buildServer(options = {}) {
     aviator: aviatorOptions = {},
     firebase = undefined,
     firebasePublicConfig = undefined,
-    // Proxy vers le service Python d'agrégation de paiements (payments/).
-    // `undefined` = construit depuis PAYMENTS_SERVICE_URL ; `null` = désactivé.
+    // Client Sakitoo SMS. `undefined` = construit depuis l'environnement
+    // (SAKITOO_API_KEY), `null` = connexion par téléphone désactivée.
+    sakitoo = undefined,
+    // Service d'agrégation de paiements. `undefined` = construit depuis
+    // l'environnement (agrégateur interne si PAYMENTS_PROVIDER est défini,
+    // sinon proxy vers le service Python si PAYMENTS_SERVICE_URL est fourni) ;
+    // `null` = désactivé (flux Mobile Money manuel seul).
     payments = undefined,
+    // Environnement lu pour la configuration paiements (tests isolés).
+    paymentsEnv = process.env,
     // Jeton protégeant les routes internes appelées par l'agrégateur.
     paymentsServiceToken = process.env.PAYMENTS_SERVICE_TOKEN ?? null,
     // Origines autorisées pour le web (voir src/cors.js). « * » par défaut.
@@ -72,6 +88,21 @@ async function buildServer(options = {}) {
   const smsSender = sms === undefined ? createSmsSenderFromEnv() : sms;
   const emailSender =
     email === undefined ? createEmailSenderFromEnv() : email;
+  // Connexion par téléphone via Sakitoo SMS : la clé API reste exclusivement
+  // côté serveur. Une clé absente ou mal formée désactive simplement ce
+  // chemin (la connexion e-mail / Firebase reste disponible), sans jamais
+  // journaliser la valeur fournie.
+  let sakitooClient = null;
+  if (sakitoo === undefined) {
+    try {
+      sakitooClient = createSakitooFromEnv(process.env);
+    } catch (error) {
+      console.error('[SAKITOO] configuration ignorée :', error.message);
+      sakitooClient = null;
+    }
+  } else {
+    sakitooClient = sakitoo;
+  }
   // Firebase Authentication est facultatif. Tant que FIREBASE_PROJECT_ID
   // n'est pas renseigné, le vérificateur est désactivé et l'OTP local reste
   // le seul chemin de connexion.
@@ -103,6 +134,29 @@ async function buildServer(options = {}) {
     requireKyc,
   });
 
+  // --- Paiements automatiques --------------------------------------------
+  // Priorité au proxy vers le service Python `payments/` s'il est configuré
+  // (PAYMENTS_SERVICE_URL). Sinon, si PAYMENTS_PROVIDER (ou des identifiants
+  // opérateurs) est défini, l'agrégateur interne prend le relais dans ce même
+  // processus : aucune instance Render supplémentaire, aucune commission
+  // d'agrégateur tiers. Sans configuration, le flux Mobile Money manuel reste
+  // le seul chemin et /api/admin/payments répond 503 payments_disabled.
+  let paymentsProxy =
+    payments !== undefined
+      ? payments
+      : createPaymentsProxy({
+          baseUrl: paymentsEnv.PAYMENTS_SERVICE_URL,
+          token: paymentsEnv.PAYMENTS_SERVICE_TOKEN ?? null,
+        });
+  let paymentsAggregator = null;
+  if (payments === undefined && !paymentsProxy && aggregatorRequested(paymentsEnv)) {
+    paymentsAggregator = createPaymentAggregator({
+      store,
+      config: loadAggregatorConfig(paymentsEnv),
+    });
+    paymentsProxy = paymentsAggregator;
+  }
+
   const app = express();
   // CORS d'abord : les en-têtes Access-Control-* doivent être posés avant les
   // routes (y compris les réponses d'erreur) et les préflights OPTIONS
@@ -115,6 +169,19 @@ async function buildServer(options = {}) {
   const apiRateLimit =
     rateLimit === false ? null : createRateLimiter(rateLimit ?? {});
   if (apiRateLimit) app.use('/api', apiRateLimit);
+  // Webhooks opérateurs et pages publiques de paiement (retour, sandbox) :
+  // montés AVANT le parseur JSON global pour conserver le corps brut
+  // (signature HMAC) et rester accessibles même pendant une maintenance.
+  // Ces routes n'existent que si l'agrégateur interne est actif.
+  if (paymentsAggregator) {
+    const paymentsRoutes = createPaymentsAggregatorRoutes(paymentsAggregator);
+    app.use(
+      ['/webhooks', '/api/webhooks'],
+      express.raw({ type: () => true, limit: '64kb' }),
+      paymentsRoutes.webhooks,
+    );
+    app.use(paymentsRoutes.pages);
+  }
   // Les pièces KYC peuvent être des photos volumineuses : limite dédiée,
   // appliquée avant le parseur JSON global (32 Ko) qui les rejetterait.
   app.use(['/api/kyc', '/kyc'], express.json({ limit: '6mb' }));
@@ -149,17 +216,6 @@ async function buildServer(options = {}) {
     token: process.env.AI_SERVICE_TOKEN ?? null,
   });
 
-  // Service Python d'agrégation de paiements (dossier payments/) : facultatif.
-  // Sans PAYMENTS_SERVICE_URL (ou sans PAYMENTS_SERVICE_TOKEN), le flux
-  // Mobile Money manuel reste le seul chemin et /api/admin/payments répond 503.
-  const paymentsProxy =
-    payments !== undefined
-      ? payments
-      : createPaymentsProxy({
-          baseUrl: process.env.PAYMENTS_SERVICE_URL,
-          token: process.env.PAYMENTS_SERVICE_TOKEN ?? null,
-        });
-
   const api = createApi({
     store,
     adminToken,
@@ -172,6 +228,7 @@ async function buildServer(options = {}) {
     notifyAviator: (payload) => aviatorRealtime?.publish(payload),
     firebase: firebaseVerifier,
     firebasePublicConfig: firebaseConfig,
+    sakitoo: sakitooClient,
     ai: aiProxy,
     payments: paymentsProxy,
     paymentsServiceToken,
@@ -307,12 +364,18 @@ async function buildServer(options = {}) {
   await aviatorRunner.boot();
   aviatorRunner.start();
 
+  // Planificateur de l'agrégateur interne : rappels backend en attente,
+  // rapprochement périodique et expiration des dépôts non payés. Sans effet
+  // si l'agrégateur est désactivé ou incomplet (repli manuel).
+  if (paymentsAggregator) paymentsAggregator.startScheduler();
+
   server.on('close', () => {
     aviatorRunner.dispose();
     aviatorRealtime?.dispose();
     realtime.dispose();
     games.dispose();
     apiRateLimit?.dispose();
+    paymentsAggregator?.dispose();
   });
 
   return {
@@ -329,7 +392,9 @@ async function buildServer(options = {}) {
     email: emailSender,
     smsLoginEnabled: allowSmsLogin,
     firebase: firebaseVerifier,
+    sakitoo: sakitooClient,
     payments: paymentsProxy,
+    paymentsAggregator,
     cors,
     rateLimit: apiRateLimit,
     webRoot,
@@ -382,6 +447,31 @@ async function start() {
 
   if (!built.smsLoginEnabled) {
     console.log('[SMS] connexion par SMS désactivée (connexion par e-mail active).');
+  }
+
+  if (built.sakitoo) {
+    console.log(
+      `[SAKITOO] connexion par téléphone active${built.sakitoo.testMode ? ' (clé de test : aucun SMS réel envoyé)' : ''}.`,
+    );
+  } else {
+    console.log(
+      '[SAKITOO] connexion par téléphone désactivée : renseignez SAKITOO_API_KEY pour l’activer.',
+    );
+  }
+
+  if (built.paymentsAggregator) {
+    const summary = built.paymentsAggregator.publicConfig();
+    if (summary.ready) {
+      console.log(
+        `[PAYMENTS] agrégateur interne prêt (${summary.provider}, mode ${summary.mode}).`,
+      );
+    } else {
+      const missing = [...summary.configErrors, ...summary.providerMissing];
+      console.warn(
+        `[PAYMENTS] agrégateur interne incomplet (${summary.provider || 'désactivé'}) : ` +
+          `${missing.join(', ') || 'configuration manquante'} — repli Mobile Money manuel.`,
+      );
+    }
   }
 
   await new Promise((resolve) => built.server.listen(port, resolve));

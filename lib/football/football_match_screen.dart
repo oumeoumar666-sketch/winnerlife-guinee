@@ -7,6 +7,7 @@ import '../api_service.dart';
 import '../casino/casino_common.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
+import 'competition_identity.dart';
 import 'football_combo_sheet.dart';
 import 'football_logic.dart';
 import 'football_style.dart';
@@ -812,6 +813,7 @@ class _MatchHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     final score = match.displayScore;
     final accent = footballMatchStatusColor(match);
+    final competitionInfo = competitionIdentityFor(match.competition);
     final iso = match.startsAt?.toIso8601String();
     final date = formatDateTime(iso);
     final countdown = footballCountdownLabel(match.startsAt);
@@ -869,6 +871,14 @@ class _MatchHeader extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 8),
+              ],
+              if (competitionInfo != null) ...[
+                CompetitionEmblem(
+                  key: const Key('football-match-competition-emblem'),
+                  identity: competitionInfo,
+                  size: 22,
+                ),
+                const SizedBox(width: 6),
               ],
               Expanded(
                 child: Text(
@@ -994,6 +1004,18 @@ class _MatchHeader extends StatelessWidget {
                 color: AppColors.gold,
                 fontSize: 12.5,
                 fontWeight: FontWeight.w800,
+              ),
+            ),
+          ],
+          if (match.isSettled && match.halfTimeScore != null) ...[
+            const SizedBox(height: 4),
+            Text(
+              'Mi-temps : ${match.halfTimeScore!.homeGoals} – '
+              '${match.halfTimeScore!.awayGoals}',
+              style: const TextStyle(
+                color: AppColors.muted,
+                fontSize: 11.5,
+                fontWeight: FontWeight.w700,
               ),
             ),
           ],
@@ -1254,10 +1276,14 @@ class _ClosedPanel extends StatelessWidget {
         : settled
         ? AppColors.violet
         : AppColors.muted;
+    final liveSuspended =
+        !cancelled && !settled && match.isLive && !match.isLiveBettingOpen;
     final title = cancelled
         ? 'Match annulé'
         : settled
         ? 'Match terminé'
+        : liveSuspended
+        ? 'Paris en direct suspendus'
         : 'Paris fermés';
     final message = cancelled
         ? 'Le match a été annulé : les mises des paris en attente ont été '
@@ -1266,6 +1292,10 @@ class _ClosedPanel extends StatelessWidget {
         ? 'Le score final est enregistré : les paris gagnants ont été '
               'crédités, les autres perdus, et les paris remboursés (push) '
               'recrédités.'
+        : liveSuspended
+        ? 'Les paris en direct sont suspendus pour ce match (changement de '
+              'score ou décision de l’administration). Le résultat final sera '
+              'saisi par l’administration puis crédité automatiquement.'
         : 'Les paris ne sont plus acceptés pour ce match. Le résultat sera '
               'saisi par l’administration puis crédité automatiquement.';
     return Container(

@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 import 'package:winnerlife/api_service.dart';
+import 'package:winnerlife/football/competition_identity.dart';
 import 'package:winnerlife/screens/competition_screen.dart';
 
 String _futureIso() =>
@@ -116,6 +117,15 @@ void main() {
       ]) {
         expect(find.text(name), findsOneWidget, reason: name);
       }
+      for (final identity in competitionIdentities) {
+        final emblem = find.byKey(Key('competition-emblem-${identity.slug}'));
+        expect(emblem, findsOneWidget, reason: identity.name);
+        expect(
+          find.descendant(of: emblem, matching: find.byType(Image)),
+          findsOneWidget,
+          reason: identity.name,
+        );
+      }
       expect(find.text('25 compétitions suivies'), findsOneWidget);
       expect(find.text('21 compétitions'), findsOneWidget);
       expect(find.text('2 compétitions'), findsNWidgets(2));
@@ -174,11 +184,35 @@ void main() {
       expect(find.text('Arsenal'), findsOneWidget);
       expect(find.text('Chelsea'), findsOneWidget);
       expect(find.text('Paris SG'), findsNothing);
+      expect(
+        find.byKey(const Key('football-competition-emblem')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('football-card-competition-emblem-match_eng')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('football-card-competition-emblem-match_fra')),
+        findsNothing,
+      );
 
       await tester.tap(find.text('Tout afficher'));
       await tester.pumpAndSettle();
       expect(find.text('Paris SG'), findsOneWidget);
       expect(find.text('Arsenal'), findsOneWidget);
+      expect(
+        find.byKey(const Key('football-competition-emblem')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const Key('football-card-competition-emblem-match_eng')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('football-card-competition-emblem-match_fra')),
+        findsOneWidget,
+      );
 
       // Démonte l'écran pour annuler le rafraîchissement périodique.
       await tester.pumpWidget(const SizedBox());
@@ -240,7 +274,10 @@ void main() {
             'bets': const [],
           });
         }
-        return _json({'success': false, 'error': 'Route inconnue'}, status: 404);
+        return _json({
+          'success': false,
+          'error': 'Route inconnue',
+        }, status: 404);
       });
 
       await http.runWithClient(() async {

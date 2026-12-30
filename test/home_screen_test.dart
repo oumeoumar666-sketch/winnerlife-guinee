@@ -174,7 +174,7 @@ void main() {
       expect(find.text('Aviator'), findsWidgets);
       expect(find.text('Machine à sous'), findsWidgets);
       expect(find.text('Football'), findsOneWidget);
-      expect(find.text('Tournois d’échecs'), findsOneWidget);
+      expect(find.text('Tournois WinnerLife'), findsOneWidget);
 
       await tester.tap(find.text('Tout voir'));
       await tester.pump();
@@ -287,7 +287,7 @@ void main() {
       expect(find.text('Tout voir'), findsNothing);
       expect(find.text('Football'), findsNothing);
       expect(find.text('Machine à sous'), findsNothing);
-      expect(find.text('Tournois d’échecs'), findsNothing);
+      expect(find.text('Tournois WinnerLife'), findsNothing);
       expect(find.text('Compétitions'), findsNothing);
       expect(find.text('Portefeuille'), findsOneWidget);
     }, () => client);

@@ -3,12 +3,12 @@ import 'package:webview_flutter/webview_flutter.dart';
 
 import '../theme/app_theme.dart';
 
-/// Jeu HTML5 (GDevelop) embarqué dans une WebView native (Android, iOS).
+/// Jeu HTML5 / WebGL embarqué dans une WebView native (Android, iOS).
 ///
 /// Le pont JavaScript `WinnerLifeBridge` permettra au jeu de remonter un
-/// résultat au natif ; le serveur reste l'autorité sur les gains.
-class GDevelopGameView extends StatefulWidget {
-  const GDevelopGameView({
+/// résultat au natif ; le serveur reste l'autorité sur les gains éventuels.
+class EmbeddedGameView extends StatefulWidget {
+  const EmbeddedGameView({
     super.key,
     required this.url,
     required this.onBridgeMessage,
@@ -18,10 +18,10 @@ class GDevelopGameView extends StatefulWidget {
   final ValueChanged<String> onBridgeMessage;
 
   @override
-  State<GDevelopGameView> createState() => _GDevelopGameViewState();
+  State<EmbeddedGameView> createState() => _EmbeddedGameViewState();
 }
 
-class _GDevelopGameViewState extends State<GDevelopGameView> {
+class _EmbeddedGameViewState extends State<EmbeddedGameView> {
   late final WebViewController _controller;
   bool _isLoading = true;
   String? _error;

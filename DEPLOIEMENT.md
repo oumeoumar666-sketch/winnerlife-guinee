@@ -45,7 +45,7 @@ Le code de connexion à 6 chiffres s'affiche donc directement dans l'application
 après la demande par e-mail (aucun e-mail réel n'est envoyé en local). La
 connexion par SMS reste visible mais désactivée. Pour un dépôt, l'application
 ouvre le code USSD Orange Money
-(`*144*1*1*625339916*<montant>#`), le joueur valide dans l'interface Orange,
+(`*144*1*1*610828649*<montant>#`), le joueur valide dans l'interface Orange,
 puis saisit l'identifiant de la transaction. L'administrateur vérifie ensuite
 l'encaissement et confirme :
 
@@ -247,9 +247,32 @@ reste disponible dans le navigateur : l'adresse choisie est conservée dans le
 stockage local du navigateur.
 
 Sur PC, la mise en page reste centrée (640 px de large) sur les grands écrans,
-la souris fait défiler les listes (clic glissé ou molette) et les jeux HTML5
-(GDevelop) s'affichent dans une iframe, avec un bouton « Ouvrir dans un
-nouvel onglet » si le site du jeu refuse l'intégration.
+la souris fait défiler les listes (clic glissé ou molette) et les jeux
+HTML5/WebGL (GDevelop) s'affichent dans une iframe, avec un bouton
+« Ouvrir dans un nouvel onglet » si le site du jeu refuse l'intégration.
+
+### Référencement, partage et pages légales
+
+- **URL canonique provisoire** : `https://winnerlife-app.web.app/`. Le jour où
+  un nom de domaine officiel est choisi, la remplacer dans `web/index.html`
+  (`rel="canonical"`, `og:url`, `og:image`, `twitter:image`), dans
+  `web/robots.txt` (ligne `Sitemap:`), dans `web/sitemap.xml` et dans la balise
+  `canonical` des quatre pages légales statiques, puis relancer `build-web.bat`.
+- **Aperçu des liens** (WhatsApp, Facebook, X…) : `web/og-image.png` (1200×630)
+  et les balises Open Graph de `web/index.html`. Remplacer l'image si la marque
+  ou le domaine change.
+- **Pages légales** : accessibles avant connexion (pied de page de la page démo
+  et pages HTML statiques pour les robots), et depuis **Paramètres →
+  Informations légales** une fois connecté. Les textes sont des modèles à faire
+  valider par un juriste. Pour publier l'immatriculation, le siège et le contact
+  réels : renseigner `LegalInfo` dans `lib/screens/legal_screen.dart` **et** les
+  pages `web/*.html` (les tests vérifient que `web/mentions-legales.html`
+  reprend ces champs), puis relancer `build-web.bat`.
+- **Google Search Console** : après le déploiement, ajouter la propriété
+  `winnerlife-app.web.app` puis soumettre `https://winnerlife-app.web.app/sitemap.xml`.
+- Ne jamais rien publier ni déployer sans validation : ces fichiers sont
+  construits dans `build/web` (et copiés dans `backend/public` par
+  `build-web.bat`), puis déployés par la procédure d'hébergement habituelle.
 
 ## 5. Application iPhone (iOS)
 
@@ -322,7 +345,10 @@ flutter build apk --release `
 ```
 
 Le script `build-apk-local.bat` détecte l'adresse LAN et produit directement
-l'APK de test.
+l'APK de test. Sans `--dart-define=ADMIN_TOKEN=...`, l'application s'ouvre sur
+l'écran **Connexion requise** et demande l'adresse du serveur et le jeton
+d'administration avant de donner accès aux tournois et aux autres écrans ; le
+jeton n'est conservé qu'en mémoire pendant la session.
 
 L'adresse et le jeton se modifient aussi dans l'écran **Connexion au serveur**
 de l'application. Le champ **Opérateur** y renseigne le nom inscrit dans le
@@ -346,7 +372,7 @@ protection du jeton.
   validation écrite d'Orange (5 jours ouvrés) ; ne jamais laisser
   `SMS_DEV_MODE` ni `EMAIL_DEV_MODE` en production ;
 - ouvrir un **compte marchand Orange Money dédié** et remplacer
-  `ORANGE_MERCHANT_NUMBER` (le numéro par défaut est le 625339916) ;
+  `ORANGE_MERCHANT_NUMBER` (le numéro par défaut est le 610828649) ;
 - intégrer l'API marchand et les webhooks signés pour créditer les dépôts
   automatiquement, au lieu de la confirmation manuelle actuelle ;
 - remplacer le jeton `ADMIN_TOKEN` partagé par des comptes administrateurs

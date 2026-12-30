@@ -150,6 +150,86 @@ class ApiService {
     return response;
   }
 
+  /// Demande un code de connexion / inscription par téléphone (Sakitoo SMS).
+  ///
+  /// Le backend envoie le SMS et renvoie `challengeId` ; le numéro normalisé
+  /// est dans `phone`, la durée de validité dans `expiresIn`.
+  static Future<Map<String, dynamic>> requestPhoneCode(String phoneNumber) =>
+      _post('/auth/phone/request-code', {'phone': phoneNumber.trim()});
+
+  /// Vérifie le code SMS auprès du backend et ouvre la session.
+  ///
+  /// Un numéro sans compte en crée un automatiquement (`isNewAccount: true`).
+  static Future<Map<String, dynamic>> verifyPhoneCode(
+    String challengeId,
+    String code,
+  ) async {
+    final response = await _post('/auth/phone/verify-code', {
+      'challengeId': challengeId,
+      'code': code.trim(),
+    });
+    if (response['success'] == true) {
+      authToken = response['token'] as String?;
+      userId = response['userId'] as String?;
+      displayName = (response['displayName'] as String?) ?? '';
+      final linkedPhone = response['phone'];
+      phone = linkedPhone is String ? linkedPhone : '';
+      final address = response['email'];
+      email = address is String ? address : '';
+      await _persistSession();
+    }
+    return response;
+  }
+
+  /// Demande un code SMS pour rattacher un numéro au compte connecté.
+  static Future<Map<String, dynamic>> requestPhoneLinkCode(
+    String phoneNumber,
+  ) => _post('/auth/phone/link/request-code', {'phone': phoneNumber.trim()});
+
+  /// Valide le code SMS et rattache le numéro au compte connecté.
+  static Future<Map<String, dynamic>> verifyPhoneLinkCode(
+    String challengeId,
+    String code,
+  ) async {
+    final response = await _post('/auth/phone/link/verify-code', {
+      'challengeId': challengeId,
+      'code': code.trim(),
+    });
+    if (response['success'] == true) {
+      final linkedPhone = response['phone'];
+      if (linkedPhone is String && linkedPhone.isNotEmpty) {
+        phone = linkedPhone;
+      }
+      final address = response['email'];
+      if (address is String && address.isNotEmpty) email = address;
+      await _persistSession();
+    }
+    return response;
+  }
+
+  /// Demande un code par e-mail pour rattacher une adresse au compte connecté.
+  static Future<Map<String, dynamic>> requestEmailLinkCode(String address) =>
+      _post('/auth/email/link/request-code', {'email': address.trim()});
+
+  /// Valide le code reçu par e-mail et rattache l'adresse au compte connecté.
+  static Future<Map<String, dynamic>> verifyEmailLinkCode(
+    String address,
+    String code,
+  ) async {
+    final response = await _post('/auth/email/link/verify-code', {
+      'email': address.trim(),
+      'code': code.trim(),
+    });
+    if (response['success'] == true) {
+      final linkedEmail = response['email'];
+      if (linkedEmail is String && linkedEmail.isNotEmpty) {
+        email = linkedEmail;
+      }
+      await _persistSession();
+    }
+    return response;
+  }
+
   /// Demande un code de connexion par SMS (conservé mais désactivé).
   static Future<Map<String, dynamic>> requestCode(String phoneNumber) =>
       _post('/auth/request-code', {'phone': phoneNumber.trim()});
@@ -359,18 +439,24 @@ class ApiService {
   static Future<Map<String, dynamic>> fetchCasinoConfig() =>
       _get('/casino/config');
 
-  /// Joue un pari roulette. Le serveur tire le numéro et calcule le gain.
+  /// Joue un tour de roulette. `bets` place plusieurs jetons sur le tapis
+  /// (`{ betType, betValue?, amountGNF }`) : un seul tirage les règle tous.
+  /// Le format historique à un seul pari reste accepté pour compatibilité.
   static Future<Map<String, dynamic>> playRoulette({
-    required String betType,
+    List<Map<String, dynamic>>? bets,
+    String? betType,
     int? betValue,
-    required int amountGNF,
+    int? amountGNF,
     String? idempotencyKey,
   }) {
-    return _post('/casino/roulette/bet', {
-      'betType': betType,
-      'betValue': ?betValue,
-      'amountGNF': amountGNF,
-    }, idempotencyKey: idempotencyKey);
+    final body = bets != null
+        ? <String, dynamic>{'bets': bets}
+        : <String, dynamic>{
+            'betType': betType,
+            'betValue': ?betValue,
+            'amountGNF': amountGNF,
+          };
+    return _post('/casino/roulette/bet', body, idempotencyKey: idempotencyKey);
   }
 
   /// Tourne les trois rouleaux de la machine à sous côté serveur.
@@ -471,6 +557,40 @@ class ApiService {
       'selections': selections,
       'amountGNF': amountGNF,
     }, idempotencyKey: idempotencyKey);
+  }
+
+  /// Encaisse un pari football en attente (cashout) au montant calculé par le
+  /// serveur. La réponse renvoie `bet`, `amountGNF`, `newBalanceGNF`,
+  /// `transaction` et `duplicated` (rejeu sans second crédit).
+  static Future<Map<String, dynamic>> cashoutFootballBet(
+    String betId, {
+    String? idempotencyKey,
+  }) {
+    return _post(
+      '/football/bets/${Uri.encodeComponent(betId)}/cashout',
+      const {},
+      idempotencyKey: idempotencyKey,
+    );
+  }
+
+  // ---------------------------------------------------------------------
+  // Code promo
+  // ---------------------------------------------------------------------
+
+  /// Applique un code promo au compte connecté. Le serveur vérifie le code,
+  /// son expiration et son plafond, et crédite une seule fois par joueur.
+  static Future<Map<String, dynamic>> redeemPromo(String code) async {
+    if (!isAuthenticated) {
+      return const {
+        'success': false,
+        'error': 'Vous n\'êtes pas connecté.',
+      };
+    }
+    final trimmed = code.trim();
+    if (trimmed.isEmpty) {
+      return const {'success': false, 'error': 'Saisissez un code promo.'};
+    }
+    return _post('/promo/redeem', {'code': trimmed});
   }
 
   // ---------------------------------------------------------------------

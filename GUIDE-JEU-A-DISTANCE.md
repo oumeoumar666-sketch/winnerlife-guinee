@@ -213,7 +213,8 @@ tant que ces comptes ne sont pas en place.
 ## Vérifier une partie à distance
 
 1. Les deux joueurs installent le même APK public.
-2. Chacun se connecte avec son adresse e-mail et le code à 6 chiffres reçu.
+2. Chacun se connecte avec son numéro de téléphone et le code reçu par SMS
+   (Sakitoo) ou avec son adresse e-mail.
 3. Le joueur 1 crée une partie d'échecs et communique le code.
 4. Le joueur 2 rejoint avec ce code.
 5. Vérifier que les coups passent, que l'horloge tourne et que la partie
@@ -222,5 +223,8 @@ tant que ces comptes ne sont pas en place.
 Le mode développement (`EMAIL_DEV_MODE=1` en local) affiche le code dans
 l'application : à réserver aux tests de confiance, jamais à une instance
 publique. En production, configurez un fournisseur e-mail réel ; sans lui, la
-connexion est refusée au lieu d'exposer un code. La connexion SMS reste
-suspendue (`SMS_LOGIN_ENABLED=0`).
+liaison d'e-mail est refusée (`503 email_unavailable`) au lieu d'exposer un
+code. La connexion par téléphone utilise Sakitoo (`SAKITOO_API_KEY` côté
+serveur uniquement) ; sans clé, elle répond `503 sms_unavailable` et la
+connexion Firebase / e-mail reste le repli. La connexion SMS Orange historique
+reste suspendue (`SMS_LOGIN_ENABLED=0`).

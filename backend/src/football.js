@@ -25,12 +25,33 @@ const FOOTBALL_MARKETS = Object.freeze([
   'totals',
 ]);
 
-// Tous les marchés gérés par le module, tous sports confondus.
+// Marchés supplémentaires réservés au football : les deux équipes marquent,
+// parité du nombre de buts, résultat à la mi-temps et tranches de buts.
+const FOOTBALL_EXTRA_MARKETS = Object.freeze([
+  'btts',
+  'oddEven',
+  'firstHalfResult',
+  'goalsBands',
+]);
+
+// Marchés historiques du football, y compris handicap et remis à zéro
+// (compatibilité de `marketsBySport.football`).
 const FOOTBALL_ALL_MARKETS = Object.freeze([
   ...FOOTBALL_MARKETS,
   'handicap',
   'drawNoBet',
 ]);
+
+// Tous les marchés connus du module (marchés historiques + marchés étendus).
+const FOOTBALL_KNOWN_MARKETS = Object.freeze([
+  ...FOOTBALL_ALL_MARKETS,
+  ...FOOTBALL_EXTRA_MARKETS,
+]);
+
+function marketAvailableForSport(kind, market) {
+  if (FOOTBALL_SPORT_MARKETS[kind]?.includes(market)) return true;
+  return kind === 'football' && FOOTBALL_EXTRA_MARKETS.includes(market);
+}
 
 const FOOTBALL_SPORTS = Object.freeze([
   'football',
@@ -50,6 +71,10 @@ const FOOTBALL_SELECTIONS = Object.freeze({
   totals: Object.freeze(['over', 'under']),
   handicap: Object.freeze(['home', 'away']),
   drawNoBet: Object.freeze(['home', 'away']),
+  btts: Object.freeze(['yes', 'no']),
+  oddEven: Object.freeze(['odd', 'even']),
+  firstHalfResult: Object.freeze(['home', 'draw', 'away']),
+  goalsBands: Object.freeze(['band0to1', 'band2to3', 'band4plus']),
 });
 
 // Clés de l'objet `odds` (entrée admin et `markets.oddsMilli` stocké).
@@ -66,6 +91,16 @@ const FOOTBALL_ODDS_KEYS = Object.freeze([
   'handicapAway',
   'drawNoBetHome',
   'drawNoBetAway',
+  'bttsYes',
+  'bttsNo',
+  'odd',
+  'even',
+  'firstHalfHome',
+  'firstHalfDraw',
+  'firstHalfAway',
+  'goals0to1',
+  'goals2to3',
+  'goals4plus',
 ]);
 
 // Correspondance marché + sélection → clé de cote stockée.
@@ -81,6 +116,18 @@ const FOOTBALL_ODDS_KEY = Object.freeze({
   drawNoBet: Object.freeze({
     home: 'drawNoBetHome',
     away: 'drawNoBetAway',
+  }),
+  btts: Object.freeze({ yes: 'bttsYes', no: 'bttsNo' }),
+  oddEven: Object.freeze({ odd: 'odd', even: 'even' }),
+  firstHalfResult: Object.freeze({
+    home: 'firstHalfHome',
+    draw: 'firstHalfDraw',
+    away: 'firstHalfAway',
+  }),
+  goalsBands: Object.freeze({
+    band0to1: 'goals0to1',
+    band2to3: 'goals2to3',
+    band4plus: 'goals4plus',
   }),
 });
 
@@ -105,6 +152,21 @@ const FOOTBALL_DEFAULT_TOTALS_LINE_BY_SPORT = Object.freeze({
 const FOOTBALL_COMBO_MIN_LEGS = 2;
 const FOOTBALL_COMBO_MAX_LEGS = 8;
 const FOOTBALL_MAX_COMBO_ODDS_MILLI = 1000000; // 1000,00
+
+// Durée pendant laquelle un match réglé reste visible dans la liste publique
+// « Terminés ». Au-delà de 24 heures il en sort automatiquement ; le match,
+// ses paris et son historique restent conservés (fiche, « Mes paris » et
+// administration les voient toujours).
+const FOOTBALL_SETTLED_VISIBLE_MS = 24 * 60 * 60 * 1000;
+
+// Cashout : le serveur seul calcule l'offre. Avant le coup d'envoi (ou si
+// aucune information de jeu n'est disponible), l'offre vaut 90 % de la mise ;
+// en direct, une sélection actuellement gagnante vaut 90 % de son gain
+// potentiel, une sélection perdante 10 % de la mise. Le prélèvement de 10 %
+// protège la marge et interdit tout arbitrage immédiat.
+const FOOTBALL_CASHOUT_PREMATCH_RATE = 0.9;
+const FOOTBALL_CASHOUT_WINNING_RATE = 0.9;
+const FOOTBALL_CASHOUT_LOSING_RATE = 0.1;
 
 function normalizeText(raw, { min, max, code, label }) {
   const text = String(raw ?? '')
@@ -433,6 +495,16 @@ function emptyOddsMilli() {
     handicapAway: null,
     drawNoBetHome: null,
     drawNoBetAway: null,
+    bttsYes: null,
+    bttsNo: null,
+    odd: null,
+    even: null,
+    firstHalfHome: null,
+    firstHalfDraw: null,
+    firstHalfAway: null,
+    goals0to1: null,
+    goals2to3: null,
+    goals4plus: null,
   };
 }
 
@@ -480,7 +552,7 @@ function resolveMarkets(
   { allowEmpty = false, sport = 'football' } = {},
 ) {
   const kind = normalizeSport(sport);
-  const allowedMarkets = FOOTBALL_SPORT_MARKETS[kind];
+  const marketAllowed = (market) => marketAvailableForSport(kind, market);
   const isCreate = previous == null;
   const base = previous ?? {
     matchResult: false,
@@ -488,14 +560,17 @@ function resolveMarkets(
     totals: false,
     handicap: false,
     drawNoBet: false,
+    btts: false,
+    oddEven: false,
+    firstHalfResult: false,
+    goalsBands: false,
     totalsLineMilli: FOOTBALL_DEFAULT_TOTALS_LINE_BY_SPORT[kind],
     handicapLineMilli: null,
     oddsMilli: emptyOddsMilli(),
   };
   const flags = {};
-  for (const market of FOOTBALL_ALL_MARKETS) {
-    flags[market] =
-      allowedMarkets.includes(market) && Boolean(base[market]);
+  for (const market of FOOTBALL_KNOWN_MARKETS) {
+    flags[market] = marketAllowed(market) && Boolean(base[market]);
   }
 
   if (body.markets !== undefined) {
@@ -507,7 +582,7 @@ function resolveMarkets(
       throw new ApiError('invalid_markets', 'Marchés invalides');
     }
     for (const [key, value] of Object.entries(body.markets)) {
-      if (!FOOTBALL_ALL_MARKETS.includes(key)) {
+      if (!FOOTBALL_KNOWN_MARKETS.includes(key)) {
         throw new ApiError('invalid_markets', `Marché inconnu : ${key}`);
       }
       if (typeof value !== 'boolean') {
@@ -516,7 +591,7 @@ function resolveMarkets(
           `Le marché ${key} doit valoir true ou false`,
         );
       }
-      if (!allowedMarkets.includes(key)) {
+      if (!marketAllowed(key)) {
         if (value) {
           throw new ApiError(
             'invalid_markets',
@@ -583,12 +658,12 @@ function resolveMarkets(
     );
   }
 
-  for (const market of FOOTBALL_ALL_MARKETS) {
-    if (flags[market] && allowedMarkets.includes(market)) continue;
+  for (const market of FOOTBALL_KNOWN_MARKETS) {
+    if (flags[market] && marketAllowed(market)) continue;
     for (const selection of FOOTBALL_SELECTIONS[market]) {
       const key = FOOTBALL_ODDS_KEY[market][selection];
       if (oddsInput[key] != null) {
-        if (!allowedMarkets.includes(market)) {
+        if (!marketAllowed(market)) {
           throw new ApiError(
             'market_disabled',
             `Le marché ${market} n’est pas disponible pour ce sport : retirez ses cotes`,
@@ -604,8 +679,8 @@ function resolveMarkets(
 
   const oddsMilli = emptyOddsMilli();
   let enabledCount = 0;
-  for (const market of FOOTBALL_ALL_MARKETS) {
-    if (!flags[market] || !allowedMarkets.includes(market)) continue;
+  for (const market of FOOTBALL_KNOWN_MARKETS) {
+    if (!flags[market] || !marketAllowed(market)) continue;
     enabledCount += 1;
     for (const selection of selectionsFor(kind, market)) {
       const key = FOOTBALL_ODDS_KEY[market][selection];
@@ -639,6 +714,10 @@ function resolveMarkets(
     totals: flags.totals,
     handicap: flags.handicap,
     drawNoBet: flags.drawNoBet,
+    btts: flags.btts,
+    oddEven: flags.oddEven,
+    firstHalfResult: flags.firstHalfResult,
+    goalsBands: flags.goalsBands,
     totalsLineMilli,
     handicapLineMilli,
     oddsMilli,
@@ -647,11 +726,11 @@ function resolveMarkets(
 
 function normalizeBetSelection(marketRaw, selectionRaw, { sport = null } = {}) {
   const market = String(marketRaw ?? '').trim();
-  if (!FOOTBALL_ALL_MARKETS.includes(market)) {
+  if (!FOOTBALL_KNOWN_MARKETS.includes(market)) {
     throw new ApiError('invalid_market', 'Marché inconnu');
   }
   const kind = sport == null ? null : normalizeSport(sport);
-  if (kind && !FOOTBALL_SPORT_MARKETS[kind].includes(market)) {
+  if (kind && !marketAvailableForSport(kind, market)) {
     throw new ApiError('invalid_market', 'Marché indisponible pour ce sport');
   }
   const selection = String(selectionRaw ?? '').trim();
@@ -801,7 +880,7 @@ function footballOutcome(score) {
  * pari remis à zéro). Le nul sur un match à deux issues (basket, football
  * américain) est refusé par le stockage à la création du match.
  */
-function selectionOutcome(bet, score) {
+function selectionOutcome(bet, score, { halfTimeScore = null } = {}) {
   const outcome = footballOutcome(score);
   switch (bet.market) {
     case 'matchResult':
@@ -856,6 +935,29 @@ function selectionOutcome(bet, score) {
         return outcome === 'away' ? 'won' : 'lost';
       }
       return 'lost';
+    case 'btts': {
+      const bothScored = score.homeGoals > 0 && score.awayGoals > 0;
+      if (bet.selection === 'yes') return bothScored ? 'won' : 'lost';
+      if (bet.selection === 'no') return bothScored ? 'lost' : 'won';
+      return 'lost';
+    }
+    case 'oddEven': {
+      const odd = (score.homeGoals + score.awayGoals) % 2 === 1;
+      if (bet.selection === 'odd') return odd ? 'won' : 'lost';
+      if (bet.selection === 'even') return odd ? 'lost' : 'won';
+      return 'lost';
+    }
+    case 'firstHalfResult': {
+      // Sans score officiel de mi-temps, le marché est remboursé (void).
+      if (!halfTimeScore) return 'void';
+      const halfOutcome = footballOutcome(halfTimeScore);
+      return halfOutcome === bet.selection ? 'won' : 'lost';
+    }
+    case 'goalsBands': {
+      const total = score.homeGoals + score.awayGoals;
+      const band = total <= 1 ? 'band0to1' : total <= 3 ? 'band2to3' : 'band4plus';
+      return band === bet.selection ? 'won' : 'lost';
+    }
     default:
       return 'lost';
   }
@@ -915,6 +1017,24 @@ function selectionLabel({ market, selection, lineMilli = null }, match) {
     const team = selection === 'home' ? home : away;
     return `Victoire ${team} (nul remboursé)`;
   }
+  if (market === 'btts') {
+    if (selection === 'yes') return 'Les deux équipes marquent : Oui';
+    if (selection === 'no') return 'Les deux équipes marquent : Non';
+  }
+  if (market === 'oddEven') {
+    if (selection === 'odd') return 'Nombre de buts : Impair';
+    if (selection === 'even') return 'Nombre de buts : Pair';
+  }
+  if (market === 'firstHalfResult') {
+    if (selection === 'home') return `Mi-temps : Victoire ${home}`;
+    if (selection === 'draw') return 'Mi-temps : Match nul';
+    if (selection === 'away') return `Mi-temps : Victoire ${away}`;
+  }
+  if (market === 'goalsBands') {
+    if (selection === 'band0to1') return '0 à 1 but';
+    if (selection === 'band2to3') return '2 à 3 buts';
+    if (selection === 'band4plus') return '4 buts ou plus';
+  }
   return selection;
 }
 
@@ -939,6 +1059,11 @@ function serializeLiveState(live) {
   };
 }
 
+function serializeScore(score) {
+  if (!score) return null;
+  return { homeGoals: score.homeGoals, awayGoals: score.awayGoals };
+}
+
 function serializeFootballMatch(match) {
   if (!match) return null;
   const markets = match.markets;
@@ -957,6 +1082,8 @@ function serializeFootballMatch(match) {
     startsAt: toIso(match.startsAt),
     status: match.status,
     bettingOpen: Boolean(match.bettingOpen),
+    liveBettingEnabled: Boolean(match.liveBettingEnabled),
+    cashoutEnabled: match.cashoutEnabled !== false,
     markets: {
       matchResult: {
         enabled: Boolean(markets.matchResult),
@@ -1007,8 +1134,47 @@ function serializeFootballMatch(match) {
             }
           : null,
       },
+      btts: {
+        enabled: Boolean(markets.btts),
+        odds: markets.btts
+          ? {
+              yes: milliToOdds(odds.bttsYes),
+              no: milliToOdds(odds.bttsNo),
+            }
+          : null,
+      },
+      oddEven: {
+        enabled: Boolean(markets.oddEven),
+        odds: markets.oddEven
+          ? {
+              odd: milliToOdds(odds.odd),
+              even: milliToOdds(odds.even),
+            }
+          : null,
+      },
+      firstHalfResult: {
+        enabled: Boolean(markets.firstHalfResult),
+        odds: markets.firstHalfResult
+          ? {
+              home: milliToOdds(odds.firstHalfHome),
+              draw: milliToOdds(odds.firstHalfDraw),
+              away: milliToOdds(odds.firstHalfAway),
+            }
+          : null,
+      },
+      goalsBands: {
+        enabled: Boolean(markets.goalsBands),
+        odds: markets.goalsBands
+          ? {
+              band0to1: milliToOdds(odds.goals0to1),
+              band2to3: milliToOdds(odds.goals2to3),
+              band4plus: milliToOdds(odds.goals4plus),
+            }
+          : null,
+      },
     },
     score,
+    halfTimeScore: serializeScore(match.halfTimeScore),
     result: score ? { outcome: footballOutcome(score) } : null,
     live: serializeLiveState(match.live),
     source: match.source ?? null,
@@ -1041,9 +1207,16 @@ function matchSummary(match) {
   };
 }
 
-function serializeFootballBet(bet, { match = null, matchesById = null } = {}) {
+function serializeFootballBet(
+  bet,
+  { match = null, matchesById = null, cashoutOfferGNF = null } = {},
+) {
   if (!bet) return null;
   const isCombo = bet.type === 'combo' || Array.isArray(bet.legs);
+  const availableCashout =
+    bet.status === 'pending' && Number.isInteger(cashoutOfferGNF)
+      ? cashoutOfferGNF
+      : null;
   if (isCombo) {
     const legs = Array.isArray(bet.legs) ? bet.legs : [];
     const legPayload = legs
@@ -1086,6 +1259,8 @@ function serializeFootballBet(bet, { match = null, matchesById = null } = {}) {
       payoutGNF: bet.payoutGNF,
       netGNF: bet.netGNF,
       balanceAfterGNF: bet.balanceAfterGNF,
+      isLive: Boolean(bet.isLive),
+      cashoutOfferGNF: availableCashout,
       createdAt: toIso(bet.createdAt),
       settledAt: toIso(bet.settledAt),
       legs: legPayload,
@@ -1107,6 +1282,8 @@ function serializeFootballBet(bet, { match = null, matchesById = null } = {}) {
     payoutGNF: bet.payoutGNF,
     netGNF: bet.netGNF,
     balanceAfterGNF: bet.balanceAfterGNF,
+    isLive: Boolean(bet.isLive),
+    cashoutOfferGNF: availableCashout,
     createdAt: toIso(bet.createdAt),
     settledAt: toIso(bet.settledAt),
   };
@@ -1206,6 +1383,15 @@ function resolveMatchFields(
     allowEmpty: allowEmptyMarkets,
     sport,
   });
+  const readFlag = (key, fallback) => {
+    if (input[key] === undefined) {
+      return isCreate ? fallback : Boolean(previous[key] ?? fallback);
+    }
+    if (typeof input[key] !== 'boolean') {
+      throw new ApiError('invalid_body', `${key} doit valoir true ou false`);
+    }
+    return input[key];
+  };
   return {
     sport,
     homeTeam,
@@ -1215,7 +1401,158 @@ function resolveMatchFields(
     competition,
     startsAt,
     markets,
+    liveBettingEnabled: readFlag('liveBettingEnabled', false),
+    cashoutEnabled: readFlag('cashoutEnabled', true),
   };
+}
+
+/** Score de mi-temps optionnel, cohérent avec le score final. */
+function normalizeHalfTimeScore(
+  homeRaw,
+  awayRaw,
+  finalScore,
+  { sport = 'football' } = {},
+) {
+  const hasHome =
+    homeRaw !== undefined && homeRaw !== null && homeRaw !== '';
+  const hasAway =
+    awayRaw !== undefined && awayRaw !== null && awayRaw !== '';
+  if (!hasHome && !hasAway) return null;
+  if (!hasHome || !hasAway) {
+    throw new ApiError(
+      'invalid_score',
+      'Score de mi-temps incomplet : renseignez les deux équipes',
+    );
+  }
+  const half = validateScore(homeRaw, awayRaw, { sport });
+  if (
+    finalScore &&
+    (half.homeGoals > finalScore.homeGoals ||
+      half.awayGoals > finalScore.awayGoals)
+  ) {
+    throw new ApiError(
+      'invalid_score',
+      'Le score de mi-temps ne peut pas dépasser le score final',
+    );
+  }
+  return half;
+}
+
+function cashoutMatchAllowed(match) {
+  return Boolean(match) && match.cashoutEnabled !== false;
+}
+
+function cashoutAmount(amount, rate) {
+  const value = Math.floor(amount * rate);
+  return value > 0 ? value : amount > 0 ? 1 : 0;
+}
+
+/**
+ * Offre de cashout calculée exclusivement par le serveur (GNF), ou null si
+ * le cashout n'est pas disponible (pari déjà clos, match réglé/annulé ou
+ * cashout désactivé sur un match).
+ */
+function cashoutOfferGNF({ bet, match = null, matchesById = null } = {}) {
+  if (!bet || bet.status !== 'pending') return null;
+  const stake = Number(bet.stakeGNF);
+  if (!Number.isInteger(stake) || stake <= 0) return null;
+  const lookup = (id, fallback = null) => {
+    if (fallback && fallback.id === id) return fallback;
+    if (matchesById instanceof Map) return matchesById.get(id) ?? null;
+    if (matchesById && typeof matchesById === 'object') {
+      return matchesById[id] ?? null;
+    }
+    return fallback;
+  };
+  const provisionalOutcome = (selection, liveMatch) => {
+    if (!liveMatch || liveMatch.status !== 'live') return 'unknown';
+    if (!liveMatch.live) return 'unknown';
+    if (selection.market === 'firstHalfResult' && !liveMatch.halfTimeScore) {
+      return 'unknown';
+    }
+    return selectionOutcome(
+      selection,
+      { homeGoals: liveMatch.live.homeGoals, awayGoals: liveMatch.live.awayGoals },
+      {
+        halfTimeScore: liveMatch.halfTimeScore
+          ? {
+              homeGoals: liveMatch.halfTimeScore.homeGoals,
+              awayGoals: liveMatch.halfTimeScore.awayGoals,
+            }
+          : null,
+      },
+    );
+  };
+
+  const isCombo = bet.type === 'combo' || Array.isArray(bet.legs);
+  if (!isCombo) {
+    const current = lookup(bet.matchId, match);
+    if (!current || !cashoutMatchAllowed(current)) return null;
+    if (current.status === 'settled' || current.status === 'cancelled') {
+      return null;
+    }
+    if (current.status !== 'live') {
+      return cashoutAmount(stake, FOOTBALL_CASHOUT_PREMATCH_RATE);
+    }
+    const outcome = provisionalOutcome(bet, current);
+    if (outcome === 'won') {
+      const payout = footballPayoutGNF(stake, bet.oddsMilli);
+      return cashoutAmount(payout, FOOTBALL_CASHOUT_WINNING_RATE);
+    }
+    if (outcome === 'lost') {
+      return cashoutAmount(stake, FOOTBALL_CASHOUT_LOSING_RATE);
+    }
+    return cashoutAmount(stake, FOOTBALL_CASHOUT_PREMATCH_RATE);
+  }
+
+  const legs = Array.isArray(bet.legs) ? bet.legs : [];
+  if (legs.length === 0) return null;
+  let hasUnknown = false;
+  let provisionalLost = false;
+  const wonOdds = [];
+  for (const leg of legs) {
+    const current = lookup(leg.matchId);
+    if (!current || !cashoutMatchAllowed(current)) return null;
+    let status = leg.status ?? 'pending';
+    if (status === 'lost') return null;
+    if (status === 'pending') {
+      if (current.status === 'settled' || current.status === 'cancelled') {
+        return null;
+      }
+      if (current.status === 'live') {
+        const outcome = provisionalOutcome(leg, current);
+        if (outcome === 'lost') {
+          provisionalLost = true;
+          status = 'lost';
+        } else if (outcome === 'won') {
+          status = 'won';
+        } else if (outcome === 'void') {
+          status = 'void';
+        } else {
+          status = 'unknown';
+        }
+      } else {
+        status = 'unknown';
+      }
+    }
+    if (status === 'lost') {
+      if (!provisionalLost) return null;
+      continue;
+    }
+    if (status === 'unknown') hasUnknown = true;
+    if (status === 'won') wonOdds.push(leg.oddsMilli);
+  }
+  if (provisionalLost) {
+    return cashoutAmount(stake, FOOTBALL_CASHOUT_LOSING_RATE);
+  }
+  if (hasUnknown) {
+    return cashoutAmount(stake, FOOTBALL_CASHOUT_PREMATCH_RATE);
+  }
+  if (wonOdds.length === 0) {
+    return cashoutAmount(stake, FOOTBALL_CASHOUT_PREMATCH_RATE);
+  }
+  const payout = footballPayoutGNF(stake, comboOddsMilli(wonOdds));
+  return cashoutAmount(payout, FOOTBALL_CASHOUT_WINNING_RATE);
 }
 
 function publicConfig() {
@@ -1233,8 +1570,16 @@ function publicConfig() {
     // `markets` reste la liste historique (compatibilité) ; `marketsBySport`
     // expose tous les marchés disponibles selon le sport.
     markets: [...FOOTBALL_MARKETS],
+    extraMarkets: [...FOOTBALL_EXTRA_MARKETS],
     marketsBySport,
     sports: [...FOOTBALL_SPORTS],
+    cashout: {
+      enabled: true,
+      prematchRate: FOOTBALL_CASHOUT_PREMATCH_RATE,
+      winningRate: FOOTBALL_CASHOUT_WINNING_RATE,
+      losingRate: FOOTBALL_CASHOUT_LOSING_RATE,
+    },
+    liveBetting: true,
     selections: FOOTBALL_SELECTIONS,
     oddsKeys: [...FOOTBALL_ODDS_KEYS],
     comboMinLegs: FOOTBALL_COMBO_MIN_LEGS,
@@ -1245,7 +1590,10 @@ function publicConfig() {
 
 module.exports = {
   FOOTBALL_MARKETS,
+  FOOTBALL_EXTRA_MARKETS,
   FOOTBALL_ALL_MARKETS,
+  FOOTBALL_KNOWN_MARKETS,
+  marketAvailableForSport,
   FOOTBALL_SPORTS,
   FOOTBALL_SPORT_MARKETS,
   FOOTBALL_SELECTIONS,
@@ -1263,6 +1611,10 @@ module.exports = {
   FOOTBALL_COMBO_MIN_LEGS,
   FOOTBALL_COMBO_MAX_LEGS,
   FOOTBALL_MAX_COMBO_ODDS_MILLI,
+  FOOTBALL_SETTLED_VISIBLE_MS,
+  FOOTBALL_CASHOUT_PREMATCH_RATE,
+  FOOTBALL_CASHOUT_WINNING_RATE,
+  FOOTBALL_CASHOUT_LOSING_RATE,
   normalizeSport,
   sportMaxScore,
   sportUnit,
@@ -1289,8 +1641,10 @@ module.exports = {
   comboSelectionLabel,
   normalizeBetAmount,
   validateScore,
+  normalizeHalfTimeScore,
   footballOutcome,
   selectionOutcome,
+  cashoutOfferGNF,
   selectionWins,
   footballPayoutGNF,
   formatLineMilli,

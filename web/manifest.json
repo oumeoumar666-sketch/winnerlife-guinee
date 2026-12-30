@@ -1,5 +1,5 @@
 {
-    "name": "WinnerLife",
+    "name": "WinnerLife Guinée",
     "short_name": "WinnerLife",
     "lang": "fr",
     "start_url": ".",
@@ -8,7 +8,7 @@
     "orientation": "any",
     "background_color": "#0A0711",
     "theme_color": "#0A0711",
-    "description": "WinnerLife Guinée : casino, échecs en ligne et tournois en GNF.",
+    "description": "WinnerLife Guinée : paris sportifs, casino en ligne, échecs et tournois en GNF. Réservé aux personnes majeures (+18 ans).",
     "categories": ["games", "entertainment"],
     "prefer_related_applications": false,
     "icons": [

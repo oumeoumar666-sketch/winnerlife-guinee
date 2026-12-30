@@ -9,6 +9,7 @@ const { test, describe, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 
 const { buildServer } = require('../server');
+const football = require('../src/football');
 
 const ADMIN = 'jeton-admin-football';
 
@@ -882,6 +883,77 @@ function suite(name, options) {
             entry.targetId === match.id &&
             entry.statusCode === 200,
         ),
+      );
+    });
+
+    test('les matchs réglés sortent de « Terminés » après 24 h, l’admin garde l’historique', async () => {
+      const match = await createMatch(base, {
+        homeTeam: 'Rétention FC',
+        awayTeam: 'Archive FC',
+      });
+      const settled = await call(
+        base,
+        'POST',
+        `/api/admin/football/matches/${match.id}/settle`,
+        { admin: ADMIN, body: { homeGoals: 1, awayGoals: 0 } },
+      );
+      assert.equal(settled.status, 200, JSON.stringify(settled.body));
+      assert.equal(settled.body.match.status, 'settled');
+      assert.ok(settled.body.match.settledAt);
+
+      const fresh = await call(
+        base,
+        'GET',
+        '/api/football/matches?status=settled',
+      );
+      assert.equal(fresh.status, 200, JSON.stringify(fresh.body));
+      assert.ok(fresh.body.matches.some((entry) => entry.id === match.id));
+
+      // Recule le règlement de plus de 24 h (horloge réelle du stockage).
+      const old = new Date(
+        Date.now() - football.FOOTBALL_SETTLED_VISIBLE_MS - 60_000,
+      );
+      if (built.kind === 'memory') {
+        built.store.footballMatches.get(match.id).settledAt = old;
+      } else {
+        await built.store.pool.query(
+          'update football_matches set settled_at = $1 where id = $2',
+          [old, match.id],
+        );
+      }
+
+      const expired = await call(
+        base,
+        'GET',
+        '/api/football/matches?status=settled',
+      );
+      assert.equal(expired.status, 200, JSON.stringify(expired.body));
+      assert.ok(!expired.body.matches.some((entry) => entry.id === match.id));
+
+      // Le match reste consultable en fiche et dans toute l'administration.
+      const detail = await call(
+        base,
+        'GET',
+        `/api/football/matches/${match.id}`,
+      );
+      assert.equal(detail.status, 200, JSON.stringify(detail.body));
+      assert.equal(detail.body.match.status, 'settled');
+
+      const adminAll = await call(base, 'GET', '/api/admin/football/matches', {
+        admin: ADMIN,
+      });
+      assert.equal(adminAll.status, 200, JSON.stringify(adminAll.body));
+      assert.ok(adminAll.body.matches.some((entry) => entry.id === match.id));
+
+      const adminSettled = await call(
+        base,
+        'GET',
+        '/api/admin/football/matches?status=settled',
+        { admin: ADMIN },
+      );
+      assert.equal(adminSettled.status, 200, JSON.stringify(adminSettled.body));
+      assert.ok(
+        adminSettled.body.matches.some((entry) => entry.id === match.id),
       );
     });
   });

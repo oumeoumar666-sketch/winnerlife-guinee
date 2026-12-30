@@ -18,6 +18,9 @@ const { ApiError } = require('./store');
 const MIN_BET_GNF = 100;
 const MAX_BET_GNF = 500000;
 const MAX_PAYOUT_GNF = 100000000;
+// Un tapis européen compte 37 numéros pleins + 6 chances simples + 3 douzaines
+// + 3 colonnes = 49 emplacements. La borne protège l'API des charges inutiles.
+const MAX_ROULETTE_BETS = 49;
 
 function randomInt(maxExclusive) {
   return crypto.randomInt(maxExclusive);
@@ -121,29 +124,89 @@ function rouletteMultiplier({ betType, betValue }, number) {
 }
 
 /**
- * Joue un pari roulette. `draw` est injectable pour les tests ; en production
- * c'est `crypto.randomInt(37)`.
+ * Normalise les paris d'un tour de roulette. Le client peut envoyer un pari
+ * unique (`{ betType, betValue?, amountGNF }`, format historique) ou plusieurs
+ * emplacements du tapis dans `bets: [...]`. Deux mises sur le même emplacement
+ * sont fusionnées ; la mise totale reste plafonnée par `MAX_BET_GNF`.
+ */
+function normalizeRouletteBets(body) {
+  const hasList = Array.isArray(body?.bets);
+  const rawBets = hasList ? body.bets : [body];
+  if (rawBets.length === 0) {
+    throw new ApiError('invalid_bet', 'Aucun pari roulette');
+  }
+  if (rawBets.length > MAX_ROULETTE_BETS) {
+    throw new ApiError(
+      'invalid_bet',
+      `Trop de paris sur un même tour (maximum ${MAX_ROULETTE_BETS})`,
+    );
+  }
+  const merged = new Map();
+  for (const raw of rawBets) {
+    if (raw == null || typeof raw !== 'object') {
+      throw new ApiError('invalid_bet', 'Pari roulette invalide');
+    }
+    const bet = normalizeRouletteBet(raw);
+    const stakeGNF = toBetAmount(raw.amountGNF);
+    const key = `${bet.betType}:${bet.betValue ?? ''}`;
+    const existing = merged.get(key);
+    if (existing) {
+      existing.stakeGNF = toBetAmount(existing.stakeGNF + stakeGNF);
+    } else {
+      merged.set(key, { ...bet, stakeGNF });
+    }
+  }
+  return [...merged.values()];
+}
+
+/**
+ * Joue un tour de roulette : un seul tirage règle tous les paris du joueur.
+ * `draw` est injectable pour les tests ; en production c'est
+ * `crypto.randomInt(37)`. Les multiplicateurs restent des gains TOTAUX.
  */
 function playRoulette(body, { draw = () => randomInt(37) } = {}) {
-  const bet = normalizeRouletteBet(body);
-  const stakeGNF = toBetAmount(body?.amountGNF);
+  const bets = normalizeRouletteBets(body);
+  const stakeGNF = bets.reduce((sum, bet) => sum + bet.stakeGNF, 0);
+  if (stakeGNF > MAX_BET_GNF) {
+    throw new ApiError(
+      'invalid_bet',
+      `Mise totale invalide : ${MIN_BET_GNF} à ${MAX_BET_GNF} GNF`,
+    );
+  }
   const number = draw();
   if (!Number.isInteger(number) || number < 0 || number > 36) {
     throw new Error('Tirage roulette invalide');
   }
-  const multiplier = rouletteMultiplier(bet, number);
-  const payoutGNF = toPayout(stakeGNF, multiplier);
+  const settled = bets.map((bet) => {
+    const multiplier = rouletteMultiplier(bet, number);
+    const payoutGNF = toPayout(bet.stakeGNF, multiplier);
+    return {
+      betType: bet.betType,
+      betValue: bet.betValue,
+      multiplier,
+      stakeGNF: bet.stakeGNF,
+      payoutGNF,
+      netGNF: payoutGNF - bet.stakeGNF,
+      won: payoutGNF > 0,
+    };
+  });
+  const payoutGNF = settled.reduce((sum, bet) => sum + bet.payoutGNF, 0);
+  if (!Number.isSafeInteger(payoutGNF) || payoutGNF > MAX_PAYOUT_GNF) {
+    throw new ApiError('invalid_payout', 'Gain calculé hors limites');
+  }
+  const single = settled.length === 1 ? settled[0] : null;
   return {
     game: 'roulette',
     number,
     color: rouletteColor(number),
-    betType: bet.betType,
-    betValue: bet.betValue,
-    multiplier,
+    betType: single ? single.betType : 'multiple',
+    betValue: single ? single.betValue : null,
+    multiplier: single ? single.multiplier : null,
     stakeGNF,
     payoutGNF,
     netGNF: payoutGNF - stakeGNF,
     won: payoutGNF > 0,
+    bets: settled,
   };
 }
 
@@ -260,12 +323,14 @@ module.exports = {
   MIN_BET_GNF,
   MAX_BET_GNF,
   MAX_PAYOUT_GNF,
+  MAX_ROULETTE_BETS,
   RED_NUMBERS,
   SLOT_SYMBOLS,
   toBetAmount,
   rouletteColor,
   rouletteMultiplier,
   normalizeRouletteBet,
+  normalizeRouletteBets,
   playRoulette,
   slotsMultiplier,
   playSlots,

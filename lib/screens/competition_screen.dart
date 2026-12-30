@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../football/competition_identity.dart';
 import '../football/football_screen.dart';
 import '../routes.dart';
 import '../theme/app_theme.dart';
@@ -13,170 +14,8 @@ import '../theme/app_theme.dart';
 class CompetitionScreen extends StatelessWidget {
   const CompetitionScreen({super.key});
 
-  static const _leagues =
-      <({String name, String region, String code, String sport})>[
-        // Football — compétitions historiques.
-        (
-          name: 'Premier League',
-          region: 'Championnat d’Angleterre',
-          code: 'ENG',
-          sport: 'football',
-        ),
-        (
-          name: 'Ligue 1',
-          region: 'Championnat de France',
-          code: 'FRA',
-          sport: 'football',
-        ),
-        (
-          name: 'Bundesliga',
-          region: 'Championnat d’Allemagne',
-          code: 'GER',
-          sport: 'football',
-        ),
-        (
-          name: 'LaLiga',
-          region: 'Championnat d’Espagne',
-          code: 'ESP',
-          sport: 'football',
-        ),
-        (
-          name: 'Serie A',
-          region: 'Championnat d’Italie',
-          code: 'ITA',
-          sport: 'football',
-        ),
-        (
-          name: 'Ligue des champions',
-          region: 'Coupe d’Europe',
-          code: 'UCL',
-          sport: 'football',
-        ),
-        (
-          name: 'Ligue Europa',
-          region: 'Coupe d’Europe',
-          code: 'UEL',
-          sport: 'football',
-        ),
-        (
-          name: 'Ligue Conférence',
-          region: 'Coupe d’Europe',
-          code: 'UECL',
-          sport: 'football',
-        ),
-        // Football — championnats et coupes supplémentaires.
-        (
-          name: 'Championship',
-          region: 'Championnat d’Angleterre (D2)',
-          code: 'CHA',
-          sport: 'football',
-        ),
-        (
-          name: 'FA Cup',
-          region: 'Coupe d’Angleterre',
-          code: 'FAC',
-          sport: 'football',
-        ),
-        (
-          name: 'Serie B',
-          region: 'Championnat d’Italie (D2)',
-          code: 'IT2',
-          sport: 'football',
-        ),
-        (
-          name: 'LaLiga 2',
-          region: 'Championnat d’Espagne (D2)',
-          code: 'ES2',
-          sport: 'football',
-        ),
-        (
-          name: 'Ligue 2',
-          region: 'Championnat de France (D2)',
-          code: 'FR2',
-          sport: 'football',
-        ),
-        (
-          name: 'Eredivisie',
-          region: 'Championnat des Pays-Bas',
-          code: 'NED',
-          sport: 'football',
-        ),
-        (
-          name: 'Primeira Liga',
-          region: 'Championnat du Portugal',
-          code: 'POR',
-          sport: 'football',
-        ),
-        (
-          name: 'Süper Lig',
-          region: 'Championnat de Turquie',
-          code: 'TUR',
-          sport: 'football',
-        ),
-        (
-          name: 'Belgian Pro League',
-          region: 'Championnat de Belgique',
-          code: 'BEL',
-          sport: 'football',
-        ),
-        (
-          name: 'Scottish Premiership',
-          region: 'Championnat d’Écosse',
-          code: 'SCO',
-          sport: 'football',
-        ),
-        (
-          name: 'Liga MX',
-          region: 'Championnat du Mexique',
-          code: 'MEX',
-          sport: 'football',
-        ),
-        (
-          name: 'Saudi Pro League',
-          region: 'Championnat d’Arabie saoudite',
-          code: 'KSA',
-          sport: 'football',
-        ),
-        (
-          name: 'CAF Champions League',
-          region: 'Ligue des champions africaine',
-          code: 'CAF',
-          sport: 'football',
-        ),
-        // Basketball.
-        (
-          name: 'NBA',
-          region: 'Championnat des États-Unis',
-          code: 'USA',
-          sport: 'basketball',
-        ),
-        (
-          name: 'NCAA Men’s Basketball',
-          region: 'Championnat universitaire américain',
-          code: 'NCAA',
-          sport: 'basketball',
-        ),
-        // Football américain.
-        (
-          name: 'NFL',
-          region: 'Championnat des États-Unis',
-          code: 'USA',
-          sport: 'american_football',
-        ),
-        (
-          name: 'NCAA Football',
-          region: 'Championnat universitaire américain',
-          code: 'NCAA',
-          sport: 'american_football',
-        ),
-      ];
-
   static const _sections = [
-    (
-      sport: 'football',
-      title: 'Football',
-      icon: Icons.sports_soccer_rounded,
-    ),
+    (sport: 'football', title: 'Football', icon: Icons.sports_soccer_rounded),
     (
       sport: 'basketball',
       title: 'Basketball',
@@ -190,15 +29,13 @@ class CompetitionScreen extends StatelessWidget {
   ];
 
   static int _countFor(String sport) =>
-      _leagues.where((league) => league.sport == sport).length;
+      competitionIdentities.where((league) => league.sport == sport).length;
 
   void _openLeague(BuildContext context, String name, String sport) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => FootballScreen(
-          initialCompetition: name,
-          initialSport: sport,
-        ),
+        builder: (_) =>
+            FootballScreen(initialCompetition: name, initialSport: sport),
       ),
     );
   }
@@ -219,10 +56,7 @@ class CompetitionScreen extends StatelessWidget {
     );
   }
 
-  Widget _leagueTile(
-    BuildContext context,
-    ({String name, String region, String code, String sport}) league,
-  ) {
+  Widget _leagueTile(BuildContext context, CompetitionIdentity league) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: Material(
@@ -234,24 +68,10 @@ class CompetitionScreen extends StatelessWidget {
         ),
         child: ListTile(
           onTap: () => _openLeague(context, league.name, league.sport),
-          leading: Container(
-            width: 48,
-            height: 42,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: AppColors.gold.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Text(
-              league.code,
-              maxLines: 1,
-              overflow: TextOverflow.clip,
-              style: const TextStyle(
-                color: AppColors.gold,
-                fontWeight: FontWeight.w800,
-                fontSize: 10.5,
-              ),
-            ),
+          leading: CompetitionEmblem(
+            key: Key('competition-emblem-${league.slug}'),
+            identity: league,
+            size: 48,
           ),
           title: Text(
             league.name,
@@ -322,7 +142,7 @@ class CompetitionScreen extends StatelessWidget {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            '${_leagues.length} compétitions suivies',
+                            '${competitionIdentities.length} compétitions suivies',
                             style: const TextStyle(
                               color: AppColors.muted,
                               fontSize: 11.5,
@@ -391,9 +211,8 @@ class CompetitionScreen extends StatelessWidget {
               style: TextStyle(color: AppColors.muted, fontSize: 11.5),
             ),
             const SizedBox(height: 10),
-            for (final league in _leagues)
-              if (league.sport == section.sport)
-                _leagueTile(context, league),
+            for (final league in competitionIdentities)
+              if (league.sport == section.sport) _leagueTile(context, league),
           ],
           const SizedBox(height: 12),
           Container(

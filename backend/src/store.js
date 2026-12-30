@@ -19,6 +19,7 @@ const { normalizePaymentReference } = require('./payments');
 // Erreur métier commune, convertie en réponse HTTP par la couche API.
 const { ApiError } = require('./errors');
 const football = require('./football');
+const promo = require('./promo');
 
 const PHONE_RE = /^\+?[0-9]{6,20}$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -74,6 +75,16 @@ function hashCode(phone, code) {
 
 const CODE_TTL_MS = 10 * 60 * 1000;
 const CODE_COOLDOWN_MS = 60 * 1000;
+// Même délai de renvoi que Sakitoo (~30 s) pour un code téléphone.
+const PHONE_CODE_COOLDOWN_MS = 30 * 1000;
+
+function accountBlockedError() {
+  return new ApiError(
+    'account_blocked',
+    'Ce compte est bloqué. Contactez le support.',
+    403,
+  );
+}
 
 // Le journal d'audit en mémoire est borné : en production, PostgreSQL conserve
 // l'historique complet. En développement, 5 000 entrées suffisent à contrôler.
@@ -538,12 +549,16 @@ class MemoryStore {
     this.footballBetKeys = new Map();
     this.footballComboBets = new Map();
     this.footballComboKeys = new Map();
+    this.promoCodes = new Map();
+    this.promoRedemptions = new Map();
     this.tournaments = new Map();
     this.entries = new Map();
     this.games = new Map();
     this.kycSubmissions = new Map();
     this.loginCodes = new Map();
     this.emailLoginCodes = new Map();
+    this.phoneOtps = new Map();
+    this.emailLinkCodes = new Map();
     this.blockedPlayers = new Map();
     this.adminAudit = [];
     this.appConfig = null;
@@ -588,6 +603,7 @@ class MemoryStore {
     this.users.set(user.id, user);
     this.usersByPhone.set(phone, user.id);
     this.wallets.set(user.id, 0);
+    this._grantSignupBonus(user.id, user.createdAt);
     return user;
   }
 
@@ -606,7 +622,36 @@ class MemoryStore {
     this.users.set(user.id, user);
     this.usersByEmail.set(email, user.id);
     this.wallets.set(user.id, 0);
+    this._grantSignupBonus(user.id, user.createdAt);
     return user;
+  }
+
+  /**
+   * Bonus d'inscription unique crédité à la création d'un compte (montant
+   * configuré par SIGNUP_BONUS_GNF, 0 par défaut hors production). Le crédit
+   * passe par le journal `transactions` avec une clé d'idempotence unique.
+   */
+  _grantSignupBonus(userId, now = new Date(this.clock())) {
+    const amountGNF = promo.resolveSignupBonusGnf();
+    if (!amountGNF) return null;
+    if (this._findTransactionByKey(userId, 'signup_bonus')) return null;
+    const balanceAfterGNF = (this.wallets.get(userId) ?? 0) + amountGNF;
+    this.wallets.set(userId, balanceAfterGNF);
+    const transaction = {
+      id: newId('tx'),
+      userId,
+      kind: 'signup_bonus',
+      amountGNF,
+      status: 'completed',
+      operator: null,
+      phoneNumber: null,
+      reference: 'signup',
+      idempotencyKey: 'signup_bonus',
+      createdAt: now,
+      settledAt: now,
+    };
+    this.transactions.set(transaction.id, transaction);
+    return transaction;
   }
 
   _findTransactionByKey(userId, key) {
@@ -721,6 +766,255 @@ class MemoryStore {
     };
   }
 
+  // --- Connexion par téléphone (Sakitoo SMS) et liaison d'identifiants ----
+
+  async findUserByPhone(phoneRaw) {
+    const phone = normalizePhone(phoneRaw);
+    const existingId = this.usersByPhone.get(phone);
+    if (!existingId) return null;
+    const user = this.users.get(existingId);
+    if (!user) return null;
+    return {
+      id: user.id,
+      phone: user.phone ?? null,
+      email: user.email ?? null,
+      displayName: user.displayName,
+      blocked: this.blockedPlayers.has(user.id),
+    };
+  }
+
+  async findUserByEmail(emailRaw) {
+    const email = normalizeEmail(emailRaw);
+    const existingId = this.usersByEmail.get(email);
+    if (!existingId) return null;
+    const user = this.users.get(existingId);
+    if (!user) return null;
+    return {
+      id: user.id,
+      phone: user.phone ?? null,
+      email: user.email ?? null,
+      displayName: user.displayName,
+      blocked: this.blockedPlayers.has(user.id),
+    };
+  }
+
+  async createPhoneOtpChallenge({
+    userId = null,
+    purpose,
+    phone: phoneRaw,
+    provider = 'sakitoo',
+    providerOtpId,
+    expiresAt,
+  }) {
+    const phone = normalizePhone(phoneRaw);
+    const now = this.clock();
+    for (const existing of this.phoneOtps.values()) {
+      if (
+        existing.phone === phone &&
+        existing.purpose === purpose &&
+        (existing.userId ?? null) === (userId ?? null) &&
+        existing.consumedAt == null
+      ) {
+        existing.consumedAt = new Date(now);
+      }
+    }
+    const challenge = {
+      id: newId('potp'),
+      userId: userId ?? null,
+      purpose,
+      phone,
+      provider,
+      providerOtpId: String(providerOtpId ?? ''),
+      expiresAt: expiresAt instanceof Date ? expiresAt : new Date(expiresAt),
+      consumedAt: null,
+      createdAt: new Date(now),
+    };
+    this.phoneOtps.set(challenge.id, challenge);
+    return { ...challenge };
+  }
+
+  async getPhoneOtpChallenge(id) {
+    const challenge = this.phoneOtps.get(String(id ?? ''));
+    return challenge ? { ...challenge } : null;
+  }
+
+  async latestPhoneOtpForPhone(phoneRaw) {
+    const phone = normalizePhone(phoneRaw);
+    let latest = null;
+    for (const challenge of this.phoneOtps.values()) {
+      if (challenge.phone !== phone) continue;
+      if (
+        !latest ||
+        challenge.createdAt.getTime() > latest.createdAt.getTime()
+      ) {
+        latest = challenge;
+      }
+    }
+    return latest ? { ...latest } : null;
+  }
+
+  /** Marque un défi comme utilisé (ou fermé) ; false s'il l'était déjà. */
+  async consumePhoneOtpChallenge(id) {
+    const challenge = this.phoneOtps.get(String(id ?? ''));
+    if (!challenge || challenge.consumedAt != null) return false;
+    challenge.consumedAt = new Date(this.clock());
+    return true;
+  }
+
+  /**
+   * Ouvre une session après vérification d'un code Sakitoo : retrouve le
+   * compte lié au numéro ou le crée (inscription automatique par téléphone).
+   */
+  async completePhoneLogin(phoneRaw) {
+    const phone = normalizePhone(phoneRaw);
+    const existingId = this.usersByPhone.get(phone);
+    if (existingId && this.blockedPlayers.has(existingId)) {
+      throw accountBlockedError();
+    }
+    const isNewAccount = !existingId;
+    const user = this._getOrCreateUser(phone);
+    if (this.blockedPlayers.has(user.id)) throw accountBlockedError();
+    user.authToken = crypto.randomBytes(32).toString('hex');
+    return {
+      userId: user.id,
+      token: user.authToken,
+      displayName: user.displayName,
+      phone: user.phone,
+      email: user.email ?? null,
+      balanceGNF: this.wallets.get(user.id) ?? 0,
+      isNewAccount,
+    };
+  }
+
+  /** Rattache un numéro vérifié à un compte (connexion par téléphone ensuite). */
+  async linkPhoneToUser({ userId, phone: phoneRaw }) {
+    const phone = normalizePhone(phoneRaw);
+    const user = this._requireUser(userId);
+    if (this.blockedPlayers.has(user.id)) throw accountBlockedError();
+    const ownerId = this.usersByPhone.get(phone);
+    if (ownerId && ownerId !== user.id) {
+      throw new ApiError(
+        'phone_in_use',
+        'Ce numéro est déjà associé à un autre compte.',
+        409,
+      );
+    }
+    if (user.phone && user.phone !== phone) {
+      throw new ApiError(
+        'phone_already_linked',
+        'Un autre numéro est déjà associé à votre compte.',
+        409,
+      );
+    }
+    if (user.phone !== phone) {
+      user.phone = phone;
+      this.usersByPhone.set(phone, user.id);
+    }
+    return { userId: user.id, phone: user.phone, email: user.email ?? null };
+  }
+
+  async requestEmailLinkCode(userId, emailRaw) {
+    const email = normalizeEmail(emailRaw);
+    const user = this._requireUser(userId);
+    if (this.blockedPlayers.has(user.id)) throw accountBlockedError();
+    if (user.email === email) {
+      throw new ApiError(
+        'email_already_linked',
+        'Cette adresse e-mail est déjà associée à votre compte.',
+        400,
+      );
+    }
+    if (user.email) {
+      throw new ApiError(
+        'email_already_linked',
+        'Une autre adresse e-mail est déjà associée à votre compte.',
+        409,
+      );
+    }
+    const ownerId = this.usersByEmail.get(email);
+    if (ownerId && ownerId !== user.id) {
+      throw new ApiError(
+        'email_in_use',
+        'Cette adresse e-mail est déjà utilisée par un autre compte.',
+        409,
+      );
+    }
+    const now = this.clock();
+    for (const record of this.emailLinkCodes.values()) {
+      if (
+        record.userId === user.id &&
+        now - record.createdAt.getTime() < CODE_COOLDOWN_MS
+      ) {
+        throw new ApiError(
+          'too_many_requests',
+          'Un code a déjà été envoyé, patientez une minute',
+          429,
+        );
+      }
+    }
+    for (const record of this.emailLinkCodes.values()) {
+      if (record.userId === user.id && record.consumedAt == null) {
+        record.consumedAt = new Date(now);
+      }
+    }
+    const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+    const record = {
+      id: newId('elink'),
+      userId: user.id,
+      email,
+      codeHash: hashCode(email, code),
+      expiresAt: new Date(now + CODE_TTL_MS),
+      consumedAt: null,
+      createdAt: new Date(now),
+    };
+    this.emailLinkCodes.set(record.id, record);
+    return { email, code };
+  }
+
+  async verifyEmailLinkCode(userId, emailRaw, codeRaw) {
+    const email = normalizeEmail(emailRaw);
+    const code = String(codeRaw ?? '').trim();
+    const user = this._requireUser(userId);
+    if (this.blockedPlayers.has(user.id)) throw accountBlockedError();
+    if (user.email && user.email !== email) {
+      throw new ApiError(
+        'email_already_linked',
+        'Une autre adresse e-mail est déjà associée à votre compte.',
+        409,
+      );
+    }
+    const now = this.clock();
+    let match = null;
+    for (const record of this.emailLinkCodes.values()) {
+      if (
+        record.userId === user.id &&
+        record.email === email &&
+        record.consumedAt == null &&
+        record.expiresAt.getTime() > now &&
+        record.codeHash === hashCode(email, code)
+      ) {
+        if (!match || record.createdAt.getTime() > match.createdAt.getTime()) {
+          match = record;
+        }
+      }
+    }
+    if (!match) {
+      throw new ApiError('invalid_code', 'Code incorrect ou expiré', 400);
+    }
+    const ownerId = this.usersByEmail.get(email);
+    if (ownerId && ownerId !== user.id) {
+      throw new ApiError(
+        'email_in_use',
+        'Cette adresse e-mail est déjà utilisée par un autre compte.',
+        409,
+      );
+    }
+    match.consumedAt = new Date(now);
+    user.email = email;
+    this.usersByEmail.set(email, user.id);
+    return { userId: user.id, email: user.email };
+  }
+
   async findUserByToken(token) {
     if (!token) return null;
     for (const user of this.users.values()) {
@@ -729,6 +1023,7 @@ class MemoryStore {
         return {
           id: user.id,
           phone: user.phone ?? latestKyc?.phone ?? null,
+          linkedPhone: user.phone ?? null,
           email: user.email ?? null,
           displayName: user.displayName,
           balanceGNF: this.wallets.get(user.id) ?? 0,
@@ -801,6 +1096,7 @@ class MemoryStore {
       this.users.set(user.id, user);
       this.usersByEmail.set(address, user.id);
       this.wallets.set(user.id, 0);
+      this._grantSignupBonus(user.id, user.createdAt);
     }
 
     user.authToken = crypto.randomBytes(32).toString('hex');
@@ -1923,6 +2219,13 @@ class MemoryStore {
     this._requireUser(userId);
     const duplicate = this._findTransactionByKey(userId, idempotencyKey);
     if (duplicate) {
+      if (duplicate.kind !== 'entry_fee' || duplicate.reference !== tournamentId) {
+        throw new ApiError(
+          'idempotency_conflict',
+          'Cette clé d’idempotence a déjà été utilisée pour une autre opération',
+          409,
+        );
+      }
       return {
         tournament: await this.getTournament(tournamentId),
         transaction: duplicate,
@@ -2241,10 +2544,14 @@ class MemoryStore {
 
   _presentFootballMatch(match) {
     if (!match) return null;
+    const now = this.clock();
+    const liveOpen =
+      match.status === 'live' && Boolean(match.liveBettingEnabled);
     return {
       ...match,
       bettingOpen:
-        match.status === 'open' && this.clock() < match.startsAt.getTime(),
+        (match.status === 'open' && now < match.startsAt.getTime()) ||
+        liveOpen,
     };
   }
 
@@ -2443,6 +2750,7 @@ class MemoryStore {
       externalId: null,
       aiManaged: false,
       score: null,
+      halfTimeScore: null,
       createdAt: now,
       updatedAt: now,
       closedAt: null,
@@ -2520,6 +2828,24 @@ class MemoryStore {
         Object.assign(existing, fields);
       }
       if (live && existing.status !== 'settled' && existing.status !== 'cancelled') {
+        for (const key of ['liveBettingEnabled', 'cashoutEnabled']) {
+          if (input[key] !== undefined && typeof input[key] !== 'boolean') {
+            throw new ApiError('invalid_body', `${key} doit valoir true ou false`);
+          }
+        }
+        const scoreChanged = Boolean(
+          existing.live &&
+            (existing.live.homeGoals !== live.homeGoals ||
+              existing.live.awayGoals !== live.awayGoals),
+        );
+        if (input.liveBettingEnabled !== undefined) {
+          existing.liveBettingEnabled = input.liveBettingEnabled;
+        } else if (scoreChanged) {
+          existing.liveBettingEnabled = false;
+        }
+        if (input.cashoutEnabled !== undefined) {
+          existing.cashoutEnabled = input.cashoutEnabled;
+        }
         existing.status = 'live';
         existing.closedAt = existing.closedAt ?? now;
         existing.live = live;
@@ -2550,6 +2876,7 @@ class MemoryStore {
       externalId,
       aiManaged: input.aiManaged !== false,
       score: null,
+      halfTimeScore: null,
       createdAt: now,
       updatedAt: now,
       closedAt,
@@ -2561,7 +2888,11 @@ class MemoryStore {
     return { match: this._presentFootballMatch(match), created: true };
   }
 
-  /** Pousse le score en direct d'un match (ferme les paris au passage). */
+  /**
+   * Pousse le score en direct d'un match. Les paris live ne restent ouverts
+   * que si `liveBettingEnabled` est actif ; tout changement de score les
+   * suspend automatiquement, sauf réactivation explicite dans la requête.
+   */
   async setFootballMatchLive(matchId, input = {}) {
     const match = this.footballMatches.get(String(matchId ?? ''));
     if (!match) throw new ApiError('match_not_found', 'Match inconnu', 404);
@@ -2575,11 +2906,29 @@ class MemoryStore {
     if (match.status === 'cancelled') {
       throw new ApiError('match_cancelled', 'Ce match a été annulé', 409);
     }
+    for (const key of ['liveBettingEnabled', 'cashoutEnabled']) {
+      if (input[key] !== undefined && typeof input[key] !== 'boolean') {
+        throw new ApiError('invalid_body', `${key} doit valoir true ou false`);
+      }
+    }
     const now = new Date(this.clock());
     const live = football.normalizeLiveState(input, {
       now: this.clock(),
       sport: match.sport,
     });
+    const scoreChanged = Boolean(
+      match.live &&
+        (match.live.homeGoals !== live.homeGoals ||
+          match.live.awayGoals !== live.awayGoals),
+    );
+    if (input.liveBettingEnabled !== undefined) {
+      match.liveBettingEnabled = input.liveBettingEnabled;
+    } else if (scoreChanged) {
+      match.liveBettingEnabled = false;
+    }
+    if (input.cashoutEnabled !== undefined) {
+      match.cashoutEnabled = input.cashoutEnabled;
+    }
     match.status = 'live';
     match.closedAt = match.closedAt ?? now;
     match.live = live;
@@ -2590,18 +2939,40 @@ class MemoryStore {
   async updateFootballMatch(matchId, input = {}) {
     const match = this.footballMatches.get(String(matchId ?? ''));
     if (!match) throw new ApiError('match_not_found', 'Match inconnu', 404);
-    if (match.status !== 'open') {
+    const body =
+      input == null || typeof input !== 'object' || Array.isArray(input)
+        ? {}
+        : input;
+    const live = match.status === 'live';
+    if (match.status !== 'open' && !live) {
       throw new ApiError(
         'match_closed',
         'Seul un match ouvert aux paris peut être modifié',
         409,
       );
     }
-    const fields = football.resolveMatchFields(input, {
+    if (live) {
+      // En direct, seuls les interrupteurs live/cashout sont modifiables :
+      // équipes, horaire et marchés restent figés.
+      const allowed = new Set(['liveBettingEnabled', 'cashoutEnabled']);
+      if (Object.keys(body).some((key) => !allowed.has(key))) {
+        throw new ApiError(
+          'match_closed',
+          'Seul un match ouvert aux paris peut être modifié',
+          409,
+        );
+      }
+    }
+    const fields = football.resolveMatchFields(body, {
       previous: match,
       now: this.clock(),
     });
-    Object.assign(match, fields);
+    if (live) {
+      match.liveBettingEnabled = fields.liveBettingEnabled;
+      match.cashoutEnabled = fields.cashoutEnabled;
+    } else {
+      Object.assign(match, fields);
+    }
     match.updatedAt = new Date(this.clock());
     return this._presentFootballMatch(match);
   }
@@ -2612,7 +2983,12 @@ class MemoryStore {
     );
   }
 
-  async listFootballMatches({ status = null, limit = 50, sport = null } = {}) {
+  async listFootballMatches({
+    status = null,
+    limit = 50,
+    sport = null,
+    includeArchivedSettled = false,
+  } = {}) {
     const filter = status && status !== 'all' ? String(status) : null;
     if (
       filter &&
@@ -2624,6 +3000,10 @@ class MemoryStore {
     }
     const sportFilter =
       sport && sport !== 'all' ? football.normalizeSport(sport) : null;
+    const settledCutoff =
+      filter === 'settled' && !includeArchivedSettled
+        ? this.clock() - football.FOOTBALL_SETTLED_VISIBLE_MS
+        : null;
     const matches = [...this.footballMatches.values()].filter((match) => {
       if (
         sportFilter &&
@@ -2633,6 +3013,14 @@ class MemoryStore {
       }
       if (filter === 'upcoming') {
         return match.status === 'open' || match.status === 'closed';
+      }
+      if (filter === 'settled') {
+        if (match.status !== 'settled') return false;
+        if (settledCutoff != null) {
+          const at = (match.settledAt ?? match.updatedAt).getTime();
+          if (at <= settledCutoff) return false;
+        }
+        return true;
       }
       return !filter || match.status === filter;
     });
@@ -2699,13 +3087,14 @@ class MemoryStore {
     }
     const match = this.footballMatches.get(String(matchId ?? ''));
     if (!match) throw new ApiError('match_not_found', 'Match inconnu', 404);
-    if (match.status !== 'open' || this.clock() >= match.startsAt.getTime()) {
+    if (!this._presentFootballMatch(match).bettingOpen) {
       throw new ApiError(
         'betting_closed',
         'Les paris sont fermés pour ce match',
         409,
       );
     }
+    const isLive = match.status === 'live';
     const normalized = football.normalizeBetSelection(market, selection, {
       sport: match.sport,
     });
@@ -2767,6 +3156,7 @@ class MemoryStore {
       payoutGNF: 0,
       netGNF: -stakeGNF,
       balanceAfterGNF,
+      isLive,
       transactionId: transaction.id,
       payoutTransactionId: null,
       idempotencyKey: key,
@@ -2808,18 +3198,20 @@ class MemoryStore {
     const normalized = football.normalizeComboSelections(selections);
     const stakeGNF = football.normalizeBetAmount(amountGNF);
     const legs = [];
+    let comboIsLive = false;
     for (const [position, item] of normalized.entries()) {
       const match = this.footballMatches.get(item.matchId);
       if (!match) {
         throw new ApiError('match_not_found', 'Match inconnu', 404);
       }
-      if (match.status !== 'open' || this.clock() >= match.startsAt.getTime()) {
+      if (!this._presentFootballMatch(match).bettingOpen) {
         throw new ApiError(
           'betting_closed',
           'Les paris sont fermés pour ce match',
           409,
         );
       }
+      if (match.status === 'live') comboIsLive = true;
       const checked = football.normalizeBetSelection(item.market, item.selection, {
         sport: match.sport,
       });
@@ -2900,6 +3292,7 @@ class MemoryStore {
       payoutGNF: 0,
       netGNF: -stakeGNF,
       balanceAfterGNF,
+      isLive: comboIsLive,
       transactionId: transaction.id,
       payoutTransactionId: null,
       idempotencyKey: key,
@@ -2962,7 +3355,10 @@ class MemoryStore {
       .slice(0, clampLimit(limit, 200, 500));
   }
 
-  async settleFootballMatch(matchId, { homeGoals, awayGoals } = {}) {
+  async settleFootballMatch(
+    matchId,
+    { homeGoals, awayGoals, halfTimeHomeGoals, halfTimeAwayGoals } = {},
+  ) {
     const match = this.footballMatches.get(String(matchId ?? ''));
     if (!match) throw new ApiError('match_not_found', 'Match inconnu', 404);
     if (match.status === 'cancelled') {
@@ -2971,6 +3367,13 @@ class MemoryStore {
     const score = football.validateScore(homeGoals, awayGoals, {
       sport: match.sport,
     });
+    const halfTimeScore = football.normalizeHalfTimeScore(
+      halfTimeHomeGoals,
+      halfTimeAwayGoals,
+      score,
+      { sport: match.sport },
+    );
+    const settleOptions = { halfTimeScore };
     if (match.status === 'settled') {
       if (
         match.score &&
@@ -2993,7 +3396,7 @@ class MemoryStore {
     let totalPayoutGNF = 0;
     for (const bet of this.footballBets.values()) {
       if (bet.matchId !== matchId || bet.status !== 'pending') continue;
-      const outcome = football.selectionOutcome(bet, score);
+      const outcome = football.selectionOutcome(bet, score, settleOptions);
       if (outcome === 'won') {
         const payout = football.footballPayoutGNF(bet.stakeGNF, bet.oddsMilli);
         const balance = this.wallets.get(bet.userId) ?? 0;
@@ -3060,7 +3463,7 @@ class MemoryStore {
     for (const combo of this.footballComboBets.values()) {
       const leg = combo.legs.find((entry) => entry.matchId === matchId);
       if (!leg || leg.status !== 'pending') continue;
-      leg.status = football.selectionOutcome(leg, score);
+      leg.status = football.selectionOutcome(leg, score, settleOptions);
       leg.settledAt = now;
       if (combo.status !== 'pending') continue;
       const result = this._finalizeFootballCombo(combo, now, matchId);
@@ -3087,6 +3490,8 @@ class MemoryStore {
     }
     match.status = 'settled';
     match.score = score;
+    match.halfTimeScore = halfTimeScore;
+    match.liveBettingEnabled = false;
     match.settledAt = now;
     match.updatedAt = now;
     return {
@@ -3174,6 +3579,7 @@ class MemoryStore {
       }
     }
     match.status = 'cancelled';
+    match.liveBettingEnabled = false;
     match.cancelledAt = now;
     match.cancelReason = cancelReason;
     match.updatedAt = now;
@@ -3183,6 +3589,268 @@ class MemoryStore {
       refundedGNF,
       voidedComboLegs,
       duplicated: false,
+    };
+  }
+
+  /**
+   * Cashout d'un pari simple ou combiné en attente : le serveur seul calcule
+   * l'offre à partir de l'état courant des matchs et crédite le portefeuille
+   * dans une transaction `football_cashout`. Un second appel renvoie l'état
+   * déjà encaissé (idempotent).
+   */
+  async cashoutFootballBet({ userId, betId, idempotencyKey } = {}) {
+    this._requireUser(userId);
+    const id = String(betId ?? '');
+    const single = this.footballBets.get(id) ?? null;
+    const combo = single ? null : this.footballComboBets.get(id) ?? null;
+    const bet = single ?? combo;
+    if (!bet || bet.userId !== userId) {
+      throw new ApiError('bet_not_found', 'Pari inconnu', 404);
+    }
+    const rawKey =
+      typeof idempotencyKey === 'string' ? idempotencyKey.trim() : '';
+    const key = rawKey.slice(0, 100);
+    const present = (target) => {
+      if (!single) return this._footballComboPresentEntry(target);
+      return {
+        bet: target,
+        match: this._presentFootballMatch(
+          this.footballMatches.get(target.matchId),
+        ),
+      };
+    };
+    if (bet.status === 'cashed_out') {
+      const transaction = bet.payoutTransactionId
+        ? this.transactions.get(bet.payoutTransactionId) ?? null
+        : null;
+      return {
+        ...present(bet),
+        transaction: transaction ?? null,
+        balanceGNF: bet.balanceAfterGNF,
+        duplicated: true,
+      };
+    }
+    if (bet.status !== 'pending') {
+      throw new ApiError(
+        'bet_not_cashable',
+        'Ce pari n’est plus en attente : cashout impossible',
+        409,
+      );
+    }
+    const match = single ? this.footballMatches.get(bet.matchId) ?? null : null;
+    const matches = single
+      ? null
+      : new Map(
+          bet.legs
+            .map((leg) => this.footballMatches.get(leg.matchId))
+            .filter(Boolean)
+            .map((entry) => [entry.id, entry]),
+        );
+    const offer = football.cashoutOfferGNF({
+      bet,
+      match,
+      matchesById: matches,
+    });
+    if (!offer) {
+      throw new ApiError(
+        'cashout_unavailable',
+        'Le cashout n’est pas disponible pour ce pari',
+        409,
+      );
+    }
+    const now = new Date(this.clock());
+    const balanceAfterGNF = (this.wallets.get(userId) ?? 0) + offer;
+    this.wallets.set(userId, balanceAfterGNF);
+    const transaction = {
+      id: newId('tx'),
+      userId,
+      kind: 'football_cashout',
+      amountGNF: offer,
+      status: 'completed',
+      operator: null,
+      phoneNumber: null,
+      reference: 'football',
+      idempotencyKey: key ? `cashout:${bet.id}:${key}` : `cashout:${bet.id}`,
+      createdAt: now,
+      settledAt: now,
+    };
+    this.transactions.set(transaction.id, transaction);
+    bet.status = 'cashed_out';
+    bet.payoutGNF = offer;
+    bet.netGNF = offer - bet.stakeGNF;
+    bet.balanceAfterGNF = balanceAfterGNF;
+    bet.payoutTransactionId = transaction.id;
+    bet.settledAt = now;
+    return {
+      ...present(bet),
+      transaction,
+      balanceGNF: balanceAfterGNF,
+      duplicated: false,
+    };
+  }
+
+  // --- Codes promo et bonus d'inscription --------------------------------
+
+  _presentPromo(promoCode) {
+    if (!promoCode) return null;
+    const now = this.clock();
+    return {
+      code: promoCode.code,
+      amountGNF: promoCode.amountGNF,
+      maxRedemptions: promoCode.maxRedemptions ?? null,
+      redemptionCount: promoCode.redemptionCount ?? 0,
+      active: Boolean(promoCode.active),
+      expired: promo.isPromoExpired(promoCode, now),
+      expiresAt: promoCode.expiresAt ?? null,
+      createdAt: promoCode.createdAt,
+      updatedAt: promoCode.updatedAt,
+    };
+  }
+
+  async createPromoCode(input = {}) {
+    if (input == null || typeof input !== 'object' || Array.isArray(input)) {
+      throw new ApiError('invalid_body', 'Données du code promo invalides');
+    }
+    const amountGNF = promo.normalizePromoAmountGnf(input.amountGNF);
+    const maxRedemptions = promo.normalizeMaxRedemptions(
+      input.maxRedemptions,
+    );
+    const active =
+      input.active === undefined ? true : promo.normalizePromoActive(input.active);
+    const expiresAt = promo.normalizePromoExpiresAt(input.expiresAt, {
+      now: this.clock(),
+    });
+    let code;
+    if (input.code !== undefined && input.code !== null && input.code !== '') {
+      code = promo.normalizePromoCode(input.code);
+      if (this.promoCodes.has(code)) {
+        throw new ApiError(
+          'promo_exists',
+          'Ce code promo existe déjà',
+          409,
+        );
+      }
+    } else {
+      do {
+        code = promo.generatePromoCode();
+      } while (this.promoCodes.has(code));
+    }
+    const now = new Date(this.clock());
+    const record = {
+      code,
+      amountGNF,
+      maxRedemptions,
+      redemptionCount: 0,
+      active,
+      expiresAt,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.promoCodes.set(code, record);
+    return this._presentPromo(record);
+  }
+
+  async listPromoCodes() {
+    return [...this.promoCodes.values()]
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      .map((record) => this._presentPromo(record));
+  }
+
+  async updatePromoCode(rawCode, input = {}) {
+    const code = promo.normalizePromoCode(rawCode);
+    const record = this.promoCodes.get(code);
+    if (!record) {
+      throw new ApiError('promo_not_found', 'Code promo inconnu', 404);
+    }
+    if (input == null || typeof input !== 'object' || Array.isArray(input)) {
+      throw new ApiError('invalid_body', 'Données du code promo invalides');
+    }
+    const next = { ...record };
+    if (input.amountGNF !== undefined) {
+      next.amountGNF = promo.normalizePromoAmountGnf(input.amountGNF);
+    }
+    if (input.maxRedemptions !== undefined) {
+      next.maxRedemptions = promo.normalizeMaxRedemptions(
+        input.maxRedemptions,
+      );
+    }
+    if (input.active !== undefined) {
+      next.active = promo.normalizePromoActive(input.active);
+    }
+    if (input.expiresAt !== undefined) {
+      next.expiresAt = promo.normalizePromoExpiresAt(input.expiresAt, {
+        now: this.clock(),
+        allowPast: true,
+      });
+    }
+    next.updatedAt = new Date(this.clock());
+    this.promoCodes.set(code, next);
+    return this._presentPromo(next);
+  }
+
+  async redeemPromoCode(userId, rawCode) {
+    this._requireUser(userId);
+    const code = promo.normalizePromoCode(rawCode);
+    const record = this.promoCodes.get(code);
+    if (!record) {
+      throw new ApiError('promo_not_found', 'Code promo inconnu', 404);
+    }
+    const now = this.clock();
+    if (!record.active) {
+      throw new ApiError('promo_inactive', 'Ce code promo n’est plus actif', 409);
+    }
+    if (promo.isPromoExpired(record, now)) {
+      throw new ApiError('promo_expired', 'Ce code promo a expiré', 409);
+    }
+    const redemptionKey = `${userId}:${code}`;
+    if (this.promoRedemptions.has(redemptionKey)) {
+      throw new ApiError(
+        'promo_already_redeemed',
+        'Vous avez déjà utilisé ce code promo',
+        409,
+      );
+    }
+    if (
+      record.maxRedemptions != null &&
+      record.redemptionCount >= record.maxRedemptions
+    ) {
+      throw new ApiError(
+        'promo_exhausted',
+        'Ce code promo a atteint son nombre maximal d’utilisations',
+        409,
+      );
+    }
+    const at = new Date(now);
+    const balanceAfterGNF = (this.wallets.get(userId) ?? 0) + record.amountGNF;
+    this.wallets.set(userId, balanceAfterGNF);
+    const transaction = {
+      id: newId('tx'),
+      userId,
+      kind: 'promo_code',
+      amountGNF: record.amountGNF,
+      status: 'completed',
+      operator: null,
+      phoneNumber: null,
+      reference: code,
+      idempotencyKey: `promo:${code}`,
+      createdAt: at,
+      settledAt: at,
+    };
+    this.transactions.set(transaction.id, transaction);
+    this.promoRedemptions.set(redemptionKey, {
+      id: newId('promo_redemption'),
+      code,
+      userId,
+      amountGNF: record.amountGNF,
+      transactionId: transaction.id,
+      createdAt: at,
+    });
+    record.redemptionCount += 1;
+    record.updatedAt = at;
+    return {
+      promo: this._presentPromo(record),
+      transaction,
+      balanceGNF: balanceAfterGNF,
     };
   }
 }
@@ -3300,6 +3968,7 @@ class PostgresStore {
           [id, phone, displayNameFor(phone)],
         );
         await client.query('insert into wallets (user_id, balance_gnf) values ($1, 0)', [id]);
+        await this._grantSignupBonus(client, id);
         const created = await client.query('select * from users where id = $1', [id]);
         user = created.rows[0];
       }
@@ -3384,6 +4053,7 @@ class PostgresStore {
           [id, email, displayNameForEmail(email)],
         );
         await client.query('insert into wallets (user_id, balance_gnf) values ($1, 0)', [id]);
+        await this._grantSignupBonus(client, id);
         const created = await client.query('select * from users where id = $1', [id]);
         user = created.rows[0];
       }
@@ -3475,6 +4145,7 @@ class PostgresStore {
           'insert into wallets (user_id, balance_gnf) values ($1, 0)',
           [id],
         );
+        await this._grantSignupBonus(client, id);
       }
 
       const token = crypto.randomBytes(32).toString('hex');
@@ -3495,6 +4166,404 @@ class PostgresStore {
         balanceGNF: Number(wallet.rows[0]?.balance_gnf ?? 0),
       };
     });
+  }
+
+  // --- Connexion par téléphone (Sakitoo SMS) et liaison d'identifiants ----
+
+  _mapPhoneOtp(row) {
+    if (!row) return null;
+    const toDate = (value) =>
+      value instanceof Date ? value : new Date(value);
+    return {
+      id: row.id,
+      userId: row.user_id ?? null,
+      purpose: row.purpose,
+      phone: row.phone,
+      provider: row.provider,
+      providerOtpId: row.provider_otp_id,
+      expiresAt: toDate(row.expires_at),
+      consumedAt: row.consumed_at ? toDate(row.consumed_at) : null,
+      createdAt: toDate(row.created_at),
+    };
+  }
+
+  async findUserByPhone(phoneRaw) {
+    const phone = normalizePhone(phoneRaw);
+    const result = await this.pool.query(
+      `select u.id, u.phone, u.email, u.display_name, b.user_id as blocked_user_id
+         from users u
+         left join player_blocks b on b.user_id = u.id
+        where u.phone = $1
+        limit 1`,
+      [phone],
+    );
+    if (!result.rowCount) return null;
+    const row = result.rows[0];
+    return {
+      id: row.id,
+      phone: row.phone ?? null,
+      email: row.email ?? null,
+      displayName: row.display_name,
+      blocked: Boolean(row.blocked_user_id),
+    };
+  }
+
+  async findUserByEmail(emailRaw) {
+    const email = normalizeEmail(emailRaw);
+    const result = await this.pool.query(
+      `select u.id, u.phone, u.email, u.display_name, b.user_id as blocked_user_id
+         from users u
+         left join player_blocks b on b.user_id = u.id
+        where u.email = $1
+        limit 1`,
+      [email],
+    );
+    if (!result.rowCount) return null;
+    const row = result.rows[0];
+    return {
+      id: row.id,
+      phone: row.phone ?? null,
+      email: row.email ?? null,
+      displayName: row.display_name,
+      blocked: Boolean(row.blocked_user_id),
+    };
+  }
+
+  async createPhoneOtpChallenge({
+    userId = null,
+    purpose,
+    phone: phoneRaw,
+    provider = 'sakitoo',
+    providerOtpId,
+    expiresAt,
+  }) {
+    const phone = normalizePhone(phoneRaw);
+    return withTransaction(this.pool, async (client) => {
+      // Un nouveau code remplace les précédents encore ouverts pour le même
+      // usage et le même demandeur : un ancien code ne doit plus pouvoir
+      // ouvrir de session, sans qu'un tiers puisse annuler un défi voisin.
+      if (userId == null) {
+        await client.query(
+          `update phone_otps set consumed_at = now()
+            where phone = $1 and purpose = $2
+              and user_id is null and consumed_at is null`,
+          [phone, purpose],
+        );
+      } else {
+        await client.query(
+          `update phone_otps set consumed_at = now()
+            where phone = $1 and purpose = $2
+              and user_id = $3 and consumed_at is null`,
+          [phone, purpose, userId],
+        );
+      }
+      const inserted = await client.query(
+        `insert into phone_otps
+           (id, user_id, purpose, phone, provider, provider_otp_id, expires_at)
+         values ($1, $2, $3, $4, $5, $6, $7)
+         returning *`,
+        [
+          newId('potp'),
+          userId ?? null,
+          purpose,
+          phone,
+          provider,
+          String(providerOtpId ?? ''),
+          expiresAt,
+        ],
+      );
+      return this._mapPhoneOtp(inserted.rows[0]);
+    });
+  }
+
+  async getPhoneOtpChallenge(id) {
+    const result = await this.pool.query(
+      'select * from phone_otps where id = $1',
+      [String(id ?? '')],
+    );
+    return result.rowCount ? this._mapPhoneOtp(result.rows[0]) : null;
+  }
+
+  async latestPhoneOtpForPhone(phoneRaw) {
+    const phone = normalizePhone(phoneRaw);
+    const result = await this.pool.query(
+      `select * from phone_otps where phone = $1
+        order by created_at desc limit 1`,
+      [phone],
+    );
+    return result.rowCount ? this._mapPhoneOtp(result.rows[0]) : null;
+  }
+
+  async consumePhoneOtpChallenge(id) {
+    const result = await this.pool.query(
+      `update phone_otps set consumed_at = now()
+        where id = $1 and consumed_at is null`,
+      [String(id ?? '')],
+    );
+    return result.rowCount > 0;
+  }
+
+  async completePhoneLogin(phoneRaw) {
+    const phone = normalizePhone(phoneRaw);
+    const work = () =>
+      withTransaction(this.pool, async (client) => {
+        let user = (
+          await client.query('select * from users where phone = $1 for update', [
+            phone,
+          ])
+        ).rows[0];
+        let isNewAccount = false;
+        if (user) {
+          const blocked = await client.query(
+            'select 1 from player_blocks where user_id = $1',
+            [user.id],
+          );
+          if (blocked.rowCount) throw accountBlockedError();
+        } else {
+          const id = newId('user');
+          const created = await client.query(
+            `insert into users (id, phone, display_name)
+             values ($1, $2, $3)
+             returning *`,
+            [id, phone, displayNameFor(phone)],
+          );
+          user = created.rows[0];
+          await client.query(
+            'insert into wallets (user_id, balance_gnf) values ($1, 0)',
+            [id],
+          );
+          await this._grantSignupBonus(client, id);
+          isNewAccount = true;
+        }
+        const token = crypto.randomBytes(32).toString('hex');
+        await client.query('update users set auth_token = $1 where id = $2', [
+          token,
+          user.id,
+        ]);
+        const wallet = await client.query(
+          'select balance_gnf from wallets where user_id = $1',
+          [user.id],
+        );
+        return {
+          userId: user.id,
+          token,
+          displayName: user.display_name,
+          phone: user.phone ?? null,
+          email: user.email ?? null,
+          balanceGNF: Number(wallet.rows[0]?.balance_gnf ?? 0),
+          isNewAccount,
+        };
+      });
+    try {
+      return await work();
+    } catch (error) {
+      // Course entre deux premières connexions du même numéro : la seconde
+      // retrouve le compte créé par la première.
+      if (error?.code === '23505') return work();
+      throw error;
+    }
+  }
+
+  async linkPhoneToUser({ userId, phone: phoneRaw }) {
+    const phone = normalizePhone(phoneRaw);
+    try {
+      return await withTransaction(this.pool, async (client) => {
+        const found = await client.query(
+          'select * from users where id = $1 for update',
+          [userId],
+        );
+        const user = found.rows[0];
+        if (!user) {
+          throw new ApiError('user_not_found', 'Utilisateur inconnu', 404);
+        }
+        const blocked = await client.query(
+          'select 1 from player_blocks where user_id = $1',
+          [user.id],
+        );
+        if (blocked.rowCount) throw accountBlockedError();
+        const owner = await client.query(
+          'select id from users where phone = $1 and id <> $2',
+          [phone, user.id],
+        );
+        if (owner.rowCount) {
+          throw new ApiError(
+            'phone_in_use',
+            'Ce numéro est déjà associé à un autre compte.',
+            409,
+          );
+        }
+        if (user.phone && user.phone !== phone) {
+          throw new ApiError(
+            'phone_already_linked',
+            'Un autre numéro est déjà associé à votre compte.',
+            409,
+          );
+        }
+        if (user.phone !== phone) {
+          await client.query('update users set phone = $1 where id = $2', [
+            phone,
+            user.id,
+          ]);
+        }
+        return { userId: user.id, phone, email: user.email ?? null };
+      });
+    } catch (error) {
+      if (error?.code === '23505') {
+        throw new ApiError(
+          'phone_in_use',
+          'Ce numéro est déjà associé à un autre compte.',
+          409,
+        );
+      }
+      throw error;
+    }
+  }
+
+  async requestEmailLinkCode(userId, emailRaw) {
+    const email = normalizeEmail(emailRaw);
+    return withTransaction(this.pool, async (client) => {
+      const found = await client.query(
+        'select * from users where id = $1 for update',
+        [userId],
+      );
+      const user = found.rows[0];
+      if (!user) {
+        throw new ApiError('user_not_found', 'Utilisateur inconnu', 404);
+      }
+      const blocked = await client.query(
+        'select 1 from player_blocks where user_id = $1',
+        [user.id],
+      );
+      if (blocked.rowCount) throw accountBlockedError();
+      if (user.email === email) {
+        throw new ApiError(
+          'email_already_linked',
+          'Cette adresse e-mail est déjà associée à votre compte.',
+          400,
+        );
+      }
+      if (user.email) {
+        throw new ApiError(
+          'email_already_linked',
+          'Une autre adresse e-mail est déjà associée à votre compte.',
+          409,
+        );
+      }
+      const owner = await client.query(
+        'select id from users where email = $1 and id <> $2',
+        [email, user.id],
+      );
+      if (owner.rowCount) {
+        throw new ApiError(
+          'email_in_use',
+          'Cette adresse e-mail est déjà utilisée par un autre compte.',
+          409,
+        );
+      }
+      const last = await client.query(
+        `select created_at from email_link_codes
+          where user_id = $1 order by created_at desc limit 1`,
+        [user.id],
+      );
+      if (
+        last.rowCount &&
+        Date.now() - new Date(last.rows[0].created_at).getTime() <
+          CODE_COOLDOWN_MS
+      ) {
+        throw new ApiError(
+          'too_many_requests',
+          'Un code a déjà été envoyé, patientez une minute',
+          429,
+        );
+      }
+      await client.query(
+        `update email_link_codes set consumed_at = now()
+          where user_id = $1 and consumed_at is null`,
+        [user.id],
+      );
+      const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+      await client.query(
+        `insert into email_link_codes
+           (id, user_id, email, code_hash, expires_at)
+         values ($1, $2, $3, $4, $5)`,
+        [
+          newId('elink'),
+          user.id,
+          email,
+          hashCode(email, code),
+          new Date(Date.now() + CODE_TTL_MS),
+        ],
+      );
+      return { email, code };
+    });
+  }
+
+  async verifyEmailLinkCode(userId, emailRaw, codeRaw) {
+    const email = normalizeEmail(emailRaw);
+    const code = String(codeRaw ?? '').trim();
+    try {
+      return await withTransaction(this.pool, async (client) => {
+        const found = await client.query(
+          'select * from users where id = $1 for update',
+          [userId],
+        );
+        const user = found.rows[0];
+        if (!user) {
+          throw new ApiError('user_not_found', 'Utilisateur inconnu', 404);
+        }
+        const blocked = await client.query(
+          'select 1 from player_blocks where user_id = $1',
+          [user.id],
+        );
+        if (blocked.rowCount) throw accountBlockedError();
+        if (user.email && user.email !== email) {
+          throw new ApiError(
+            'email_already_linked',
+            'Une autre adresse e-mail est déjà associée à votre compte.',
+            409,
+          );
+        }
+        const match = await client.query(
+          `select id from email_link_codes
+            where user_id = $1 and email = $2 and code_hash = $3
+              and consumed_at is null and expires_at > now()
+            order by created_at desc limit 1`,
+          [user.id, email, hashCode(email, code)],
+        );
+        if (!match.rowCount) {
+          throw new ApiError('invalid_code', 'Code incorrect ou expiré', 400);
+        }
+        const owner = await client.query(
+          'select id from users where email = $1 and id <> $2',
+          [email, user.id],
+        );
+        if (owner.rowCount) {
+          throw new ApiError(
+            'email_in_use',
+            'Cette adresse e-mail est déjà utilisée par un autre compte.',
+            409,
+          );
+        }
+        await client.query(
+          'update email_link_codes set consumed_at = now() where id = $1',
+          [match.rows[0].id],
+        );
+        await client.query('update users set email = $1 where id = $2', [
+          email,
+          user.id,
+        ]);
+        return { userId: user.id, email };
+      });
+    } catch (error) {
+      if (error?.code === '23505') {
+        throw new ApiError(
+          'email_in_use',
+          'Cette adresse e-mail est déjà utilisée par un autre compte.',
+          409,
+        );
+      }
+      throw error;
+    }
   }
 
   async findUserByToken(token) {
@@ -3521,6 +4590,7 @@ class PostgresStore {
     return {
       id: row.id,
       phone: row.phone ?? kyc.rows[0]?.phone ?? null,
+      linkedPhone: row.phone ?? null,
       email: row.email ?? null,
       displayName: row.display_name,
       balanceGNF: Number(row.balance_gnf),
@@ -5147,88 +6217,123 @@ class PostgresStore {
   }
 
   async joinTournament({ userId, tournamentId, idempotencyKey }) {
-    return withTransaction(this.pool, async (client) => {
-      const duplicate = await this._findTransactionByKey(client, userId, idempotencyKey);
-      if (duplicate) {
+    try {
+      return await withTransaction(this.pool, async (client) => {
+        // Le verrou sur la ligne du tournoi sérialise les inscriptions : deux
+        // joueurs qui cliquent en même temps ne peuvent pas dépasser la capacité.
+        const found = await client.query(
+          'select * from tournaments where id = $1 for update',
+          [tournamentId],
+        );
+        if (!found.rowCount) throw new ApiError('tournament_not_found', 'Tournoi inconnu', 404);
+        // Le verrou du portefeuille sérialise toutes les opérations d'argent du
+        // joueur, y compris deux inscriptions simultanées à deux tournois avec
+        // la même clé d'idempotence.
+        const balance = await this._lockWallet(client, userId);
+
+        const duplicate = await this._findTransactionByKey(client, userId, idempotencyKey);
+        if (duplicate) {
+          if (
+            duplicate.kind !== 'entry_fee' ||
+            duplicate.reference !== tournamentId
+          ) {
+            throw new ApiError(
+              'idempotency_conflict',
+              'Cette clé d’idempotence a déjà été utilisée pour une autre opération',
+              409,
+            );
+          }
+          const count = await client.query(
+            'select count(*) as total from tournament_entries where tournament_id = $1',
+            [tournamentId],
+          );
+          return {
+            tournament: this._mapTournament(found.rows[0], Number(count.rows[0].total)),
+            transaction: duplicate,
+            balanceGNF: balance,
+            duplicated: true,
+          };
+        }
+
+        const tournament = this._mapTournament(found.rows[0], 0);
+        if (tournament.status !== 'open') {
+          throw new ApiError('tournament_closed', 'Les inscriptions sont fermées', 409);
+        }
+        const already = await client.query(
+          'select id from tournament_entries where tournament_id = $1 and user_id = $2',
+          [tournamentId, userId],
+        );
+        if (already.rowCount) {
+          throw new ApiError('already_joined', 'Vous êtes déjà inscrit à ce tournoi', 409);
+        }
+        const count = await client.query(
+          'select count(*) as total from tournament_entries where tournament_id = $1',
+          [tournamentId],
+        );
+        const players = Number(count.rows[0].total);
+        if (players >= tournament.maxPlayers) {
+          throw new ApiError('tournament_full', 'Le tournoi est complet', 409);
+        }
+        if (balance < tournament.entryFeeGnf) {
+          throw new ApiError(
+            'insufficient_funds',
+            `Solde insuffisant (${tournament.entryFeeGnf} GNF requis)`,
+          );
+        }
+
+        const transactionId = newId('tx');
+        await client.query(
+          `insert into transactions
+             (id, user_id, kind, amount_gnf, status, reference, idempotency_key, settled_at)
+           values ($1, $2, 'entry_fee', $3::bigint, 'completed', $4, $5, now())`,
+          [transactionId, userId, -tournament.entryFeeGnf, tournamentId, idempotencyKey ?? null],
+        );
+        await client.query(
+          'update wallets set balance_gnf = balance_gnf - $1::bigint, updated_at = now() where user_id = $2',
+          [tournament.entryFeeGnf, userId],
+        );
+        // La mise à jour renvoie la ligne telle qu'elle est dans la transaction
+        // en cours : la réponse ne dépend pas d'une autre connexion du pool.
+        const updated = await client.query(
+          `update tournaments
+              set prize_pool_gnf = prize_pool_gnf + $1::bigint
+            where id = $2
+            returning *`,
+          [tournament.entryFeeGnf, tournamentId],
+        );
+        await client.query(
+          'insert into tournament_entries (id, tournament_id, user_id, paid_transaction_id) values ($1, $2, $3, $4)',
+          [newId('entry'), tournamentId, userId, transactionId],
+        );
+
         return {
-          tournament: await this.getTournament(tournamentId),
-          transaction: duplicate,
-          balanceGNF: await this.getWallet(userId),
-          duplicated: true,
+          tournament: this._mapTournament(updated.rows[0], players + 1),
+          transaction: {
+            id: transactionId,
+            userId,
+            kind: 'entry_fee',
+            amountGNF: -tournament.entryFeeGnf,
+            status: 'completed',
+            reference: tournamentId,
+            idempotencyKey: idempotencyKey ?? null,
+          },
+          balanceGNF: balance - tournament.entryFeeGnf,
+          duplicated: false,
         };
-      }
-
-      // Le verrou sur la ligne du tournoi sérialise les inscriptions : deux
-      // joueurs qui cliquent en même temps ne peuvent pas dépasser 32 places.
-      const found = await client.query('select * from tournaments where id = $1 for update', [
-        tournamentId,
-      ]);
-      if (!found.rowCount) throw new ApiError('tournament_not_found', 'Tournoi inconnu', 404);
-      const tournament = this._mapTournament(found.rows[0], 0);
-
-      if (tournament.status !== 'open') {
-        throw new ApiError('tournament_closed', 'Les inscriptions sont fermées', 409);
-      }
-      const already = await client.query(
-        'select id from tournament_entries where tournament_id = $1 and user_id = $2',
-        [tournamentId, userId],
-      );
-      if (already.rowCount) {
-        throw new ApiError('already_joined', 'Vous êtes déjà inscrit à ce tournoi', 409);
-      }
-      const count = await client.query(
-        'select count(*) as total from tournament_entries where tournament_id = $1',
-        [tournamentId],
-      );
-      if (Number(count.rows[0].total) >= tournament.maxPlayers) {
-        throw new ApiError('tournament_full', 'Le tournoi est complet', 409);
-      }
-
-      const balance = await this._lockWallet(client, userId);
-      if (balance < tournament.entryFeeGnf) {
+      });
+    } catch (error) {
+      if (error?.code === '23505') {
+        if (String(error.constraint ?? '').includes('tournament_entries')) {
+          throw new ApiError('already_joined', 'Vous êtes déjà inscrit à ce tournoi', 409);
+        }
         throw new ApiError(
-          'insufficient_funds',
-          `Solde insuffisant (${tournament.entryFeeGnf} GNF requis)`,
+          'idempotency_conflict',
+          'Cette clé d’idempotence a déjà été utilisée pour une autre opération',
+          409,
         );
       }
-
-      const transactionId = newId('tx');
-      await client.query(
-        `insert into transactions
-           (id, user_id, kind, amount_gnf, status, reference, idempotency_key, settled_at)
-         values ($1, $2, 'entry_fee', $3::bigint, 'completed', $4, $5, now())`,
-        [transactionId, userId, -tournament.entryFeeGnf, tournamentId, idempotencyKey ?? null],
-      );
-      await client.query(
-        'update wallets set balance_gnf = balance_gnf - $1::bigint, updated_at = now() where user_id = $2',
-        [tournament.entryFeeGnf, userId],
-      );
-      await client.query(
-        'update tournaments set prize_pool_gnf = prize_pool_gnf + $1 where id = $2',
-        [tournament.entryFeeGnf, tournamentId],
-      );
-      await client.query(
-        'insert into tournament_entries (id, tournament_id, user_id, paid_transaction_id) values ($1, $2, $3, $4)',
-        [newId('entry'), tournamentId, userId, transactionId],
-      );
-
-      const updated = await this.getTournament(tournamentId);
-      const wallet = await this.getWallet(userId);
-      return {
-        tournament: updated,
-        transaction: {
-          id: transactionId,
-          userId,
-          kind: 'entry_fee',
-          amountGNF: -tournament.entryFeeGnf,
-          status: 'completed',
-          reference: tournamentId,
-          idempotencyKey: idempotencyKey ?? null,
-        },
-        balanceGNF: wallet,
-        duplicated: false,
-      };
-    });
+      throw error;
+    }
   }
 
   // --- Administration des tournois ---------------------------------------
@@ -5604,6 +6709,7 @@ class PostgresStore {
   // --- Football (paris sportifs) -----------------------------------------
 
   _mapFootballMatch(row) {
+    const liveBettingEnabled = Boolean(row.live_betting_enabled);
     return {
       id: row.id,
       sport: row.sport ?? 'football',
@@ -5615,14 +6721,21 @@ class PostgresStore {
       startsAt: row.starts_at,
       status: row.status,
       bettingOpen:
-        row.status === 'open' &&
-        new Date(row.starts_at).getTime() > Date.now(),
+        (row.status === 'open' &&
+          new Date(row.starts_at).getTime() > Date.now()) ||
+        (row.status === 'live' && liveBettingEnabled),
+      liveBettingEnabled,
+      cashoutEnabled: row.cashout_enabled !== false,
       markets: {
         matchResult: Boolean(row.match_result_enabled),
         doubleChance: Boolean(row.double_chance_enabled),
         totals: Boolean(row.totals_enabled),
         handicap: Boolean(row.handicap_enabled),
         drawNoBet: Boolean(row.draw_no_bet_enabled),
+        btts: Boolean(row.btts_enabled),
+        oddEven: Boolean(row.odd_even_enabled),
+        firstHalfResult: Boolean(row.first_half_result_enabled),
+        goalsBands: Boolean(row.goals_bands_enabled),
         totalsLineMilli: Number(row.totals_line_milli),
         handicapLineMilli:
           row.handicap_line_milli == null
@@ -5663,6 +6776,42 @@ class PostgresStore {
             row.draw_no_bet_away_odds_milli == null
               ? null
               : Number(row.draw_no_bet_away_odds_milli),
+          bttsYes:
+            row.btts_yes_odds_milli == null
+              ? null
+              : Number(row.btts_yes_odds_milli),
+          bttsNo:
+            row.btts_no_odds_milli == null
+              ? null
+              : Number(row.btts_no_odds_milli),
+          odd:
+            row.odd_odds_milli == null ? null : Number(row.odd_odds_milli),
+          even:
+            row.even_odds_milli == null ? null : Number(row.even_odds_milli),
+          firstHalfHome:
+            row.first_half_home_odds_milli == null
+              ? null
+              : Number(row.first_half_home_odds_milli),
+          firstHalfDraw:
+            row.first_half_draw_odds_milli == null
+              ? null
+              : Number(row.first_half_draw_odds_milli),
+          firstHalfAway:
+            row.first_half_away_odds_milli == null
+              ? null
+              : Number(row.first_half_away_odds_milli),
+          goals0to1:
+            row.goals_0to1_odds_milli == null
+              ? null
+              : Number(row.goals_0to1_odds_milli),
+          goals2to3:
+            row.goals_2to3_odds_milli == null
+              ? null
+              : Number(row.goals_2to3_odds_milli),
+          goals4plus:
+            row.goals_4plus_odds_milli == null
+              ? null
+              : Number(row.goals_4plus_odds_milli),
         },
       },
       score:
@@ -5671,6 +6820,13 @@ class PostgresStore {
           : {
               homeGoals: Number(row.home_goals),
               awayGoals: Number(row.away_goals),
+            },
+      halfTimeScore:
+        row.half_time_home_goals == null || row.half_time_away_goals == null
+          ? null
+          : {
+              homeGoals: Number(row.half_time_home_goals),
+              awayGoals: Number(row.half_time_away_goals),
             },
       live:
         row.live_home_goals == null || row.live_away_goals == null
@@ -5710,6 +6866,7 @@ class PostgresStore {
       payoutGNF: Number(row.payout_gnf),
       netGNF: Number(row.net_gnf),
       balanceAfterGNF: Number(row.balance_after_gnf),
+      isLive: Boolean(row.is_live),
       transactionId: row.transaction_id ?? null,
       payoutTransactionId: row.payout_transaction_id ?? null,
       idempotencyKey: row.idempotency_key,
@@ -5746,6 +6903,7 @@ class PostgresStore {
       payoutGNF: Number(row.payout_gnf),
       netGNF: Number(row.net_gnf),
       balanceAfterGNF: Number(row.balance_after_gnf),
+      isLive: Boolean(row.is_live),
       transactionId: row.transaction_id ?? null,
       payoutTransactionId: row.payout_transaction_id ?? null,
       idempotencyKey: row.idempotency_key,
@@ -5754,6 +6912,99 @@ class PostgresStore {
       settledByMatchId: row.settled_by_match_id ?? null,
       legs,
     };
+  }
+
+  /**
+   * Valeurs des colonnes marchés/cotes/drapeaux d'un match, dans l'ordre
+   * attendu par les requêtes insert/update de `football_matches`
+   * (35 valeurs : 9 marchés, 2 lignes, 22 cotes, 2 drapeaux).
+   */
+  _footballMarketColumnValues(fields) {
+    const m = fields.markets;
+    const o = m.oddsMilli;
+    return [
+      m.matchResult,
+      m.doubleChance,
+      m.totals,
+      m.handicap,
+      m.drawNoBet,
+      m.btts,
+      m.oddEven,
+      m.firstHalfResult,
+      m.goalsBands,
+      m.totalsLineMilli,
+      m.handicapLineMilli ?? null,
+      o.home,
+      o.draw,
+      o.away,
+      o.homeOrDraw,
+      o.homeOrAway,
+      o.drawOrAway,
+      o.over,
+      o.under,
+      o.handicapHome,
+      o.handicapAway,
+      o.drawNoBetHome,
+      o.drawNoBetAway,
+      o.bttsYes,
+      o.bttsNo,
+      o.odd,
+      o.even,
+      o.firstHalfHome,
+      o.firstHalfDraw,
+      o.firstHalfAway,
+      o.goals0to1,
+      o.goals2to3,
+      o.goals4plus,
+      fields.liveBettingEnabled,
+      fields.cashoutEnabled,
+    ];
+  }
+
+  _footballMarketColumns() {
+    return [
+      'match_result_enabled',
+      'double_chance_enabled',
+      'totals_enabled',
+      'handicap_enabled',
+      'draw_no_bet_enabled',
+      'btts_enabled',
+      'odd_even_enabled',
+      'first_half_result_enabled',
+      'goals_bands_enabled',
+      'totals_line_milli',
+      'handicap_line_milli',
+      'home_odds_milli',
+      'draw_odds_milli',
+      'away_odds_milli',
+      'home_or_draw_odds_milli',
+      'home_or_away_odds_milli',
+      'draw_or_away_odds_milli',
+      'over_odds_milli',
+      'under_odds_milli',
+      'handicap_home_odds_milli',
+      'handicap_away_odds_milli',
+      'draw_no_bet_home_odds_milli',
+      'draw_no_bet_away_odds_milli',
+      'btts_yes_odds_milli',
+      'btts_no_odds_milli',
+      'odd_odds_milli',
+      'even_odds_milli',
+      'first_half_home_odds_milli',
+      'first_half_draw_odds_milli',
+      'first_half_away_odds_milli',
+      'goals_0to1_odds_milli',
+      'goals_2to3_odds_milli',
+      'goals_4plus_odds_milli',
+      'live_betting_enabled',
+      'cashout_enabled',
+    ];
+  }
+
+  _footballMarketSetClause(startIndex) {
+    return this._footballMarketColumns()
+      .map((column, index) => `${column} = $${startIndex + index}`)
+      .join(', ');
   }
 
   async _footballComboLegsFor(client, comboIds) {
@@ -5813,51 +7064,36 @@ class PostgresStore {
 
   async createFootballMatch(input = {}) {
     const fields = football.resolveMatchFields(input, { now: Date.now() });
-    const odds = fields.markets.oddsMilli;
+    const columns = [
+      'id',
+      'sport',
+      'home_team',
+      'away_team',
+      'competition',
+      'starts_at',
+      'status',
+      ...this._footballMarketColumns(),
+      'home_team_logo',
+      'away_team_logo',
+    ];
+    const params = [
+      newId('match'),
+      fields.sport,
+      fields.homeTeam,
+      fields.awayTeam,
+      fields.competition,
+      fields.startsAt,
+      'open',
+      ...this._footballMarketColumnValues(fields),
+      fields.homeTeamLogo ?? null,
+      fields.awayTeamLogo ?? null,
+    ];
+    const placeholders = params.map((_, index) => `$${index + 1}`);
     const result = await this.pool.query(
-      `insert into football_matches
-         (id, sport, home_team, away_team, competition, starts_at, status,
-          match_result_enabled, double_chance_enabled, totals_enabled,
-          handicap_enabled, draw_no_bet_enabled, totals_line_milli,
-          handicap_line_milli, home_odds_milli, draw_odds_milli,
-          away_odds_milli, home_or_draw_odds_milli, home_or_away_odds_milli,
-          draw_or_away_odds_milli, over_odds_milli, under_odds_milli,
-          handicap_home_odds_milli, handicap_away_odds_milli,
-          draw_no_bet_home_odds_milli, draw_no_bet_away_odds_milli,
-          home_team_logo, away_team_logo)
-       values ($1, $2, $3, $4, $5, $6, 'open', $7, $8, $9, $10, $11, $12, $13,
-               $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25,
-               $26, $27)
+      `insert into football_matches (${columns.join(', ')})
+       values (${placeholders.join(', ')})
        returning *`,
-      [
-        newId('match'),
-        fields.sport,
-        fields.homeTeam,
-        fields.awayTeam,
-        fields.competition,
-        fields.startsAt,
-        fields.markets.matchResult,
-        fields.markets.doubleChance,
-        fields.markets.totals,
-        fields.markets.handicap,
-        fields.markets.drawNoBet,
-        fields.markets.totalsLineMilli,
-        fields.markets.handicapLineMilli ?? null,
-        odds.home,
-        odds.draw,
-        odds.away,
-        odds.homeOrDraw,
-        odds.homeOrAway,
-        odds.drawOrAway,
-        odds.over,
-        odds.under,
-        odds.handicapHome,
-        odds.handicapAway,
-        odds.drawNoBetHome,
-        odds.drawNoBetAway,
-        fields.homeTeamLogo ?? null,
-        fields.awayTeamLogo ?? null,
-      ],
+      params,
     );
     return this._mapFootballMatch(result.rows[0]);
   }
@@ -5926,34 +7162,15 @@ class PostgresStore {
             allowPastStartsAt: true,
             allowEmptyMarkets: true,
           });
-          const odds = fields.markets.oddsMilli;
           const updated = await client.query(
             `update football_matches
                 set home_team = $2,
                     away_team = $3,
                     competition = $4,
                     starts_at = $5,
-                    match_result_enabled = $6,
-                    double_chance_enabled = $7,
-                    totals_enabled = $8,
-                    handicap_enabled = $9,
-                    draw_no_bet_enabled = $10,
-                    totals_line_milli = $11,
-                    handicap_line_milli = $12,
-                    home_odds_milli = $13,
-                    draw_odds_milli = $14,
-                    away_odds_milli = $15,
-                    home_or_draw_odds_milli = $16,
-                    home_or_away_odds_milli = $17,
-                    draw_or_away_odds_milli = $18,
-                    over_odds_milli = $19,
-                    under_odds_milli = $20,
-                    handicap_home_odds_milli = $21,
-                    handicap_away_odds_milli = $22,
-                    draw_no_bet_home_odds_milli = $23,
-                    draw_no_bet_away_odds_milli = $24,
-                    home_team_logo = $25,
-                    away_team_logo = $26,
+                    ${this._footballMarketSetClause(6)},
+                    home_team_logo = $41,
+                    away_team_logo = $42,
                     updated_at = now()
               where id = $1
               returning *`,
@@ -5963,25 +7180,7 @@ class PostgresStore {
               fields.awayTeam,
               fields.competition,
               fields.startsAt,
-              fields.markets.matchResult,
-              fields.markets.doubleChance,
-              fields.markets.totals,
-              fields.markets.handicap,
-              fields.markets.drawNoBet,
-              fields.markets.totalsLineMilli,
-              fields.markets.handicapLineMilli ?? null,
-              odds.home,
-              odds.draw,
-              odds.away,
-              odds.homeOrDraw,
-              odds.homeOrAway,
-              odds.drawOrAway,
-              odds.over,
-              odds.under,
-              odds.handicapHome,
-              odds.handicapAway,
-              odds.drawNoBetHome,
-              odds.drawNoBetAway,
+              ...this._footballMarketColumnValues(fields),
               fields.homeTeamLogo ?? null,
               fields.awayTeamLogo ?? null,
             ],
@@ -5993,6 +7192,30 @@ class PostgresStore {
           row.status !== 'settled' &&
           row.status !== 'cancelled'
         ) {
+          for (const key of ['liveBettingEnabled', 'cashoutEnabled']) {
+            if (input[key] !== undefined && typeof input[key] !== 'boolean') {
+              throw new ApiError(
+                'invalid_body',
+                `${key} doit valoir true ou false`,
+              );
+            }
+          }
+          const hadScore =
+            row.live_home_goals != null && row.live_away_goals != null;
+          const scoreChanged =
+            hadScore &&
+            (Number(row.live_home_goals) !== live.homeGoals ||
+              Number(row.live_away_goals) !== live.awayGoals);
+          const nextLiveBetting =
+            input.liveBettingEnabled !== undefined
+              ? input.liveBettingEnabled
+              : scoreChanged
+                ? false
+                : Boolean(row.live_betting_enabled);
+          const nextCashout =
+            input.cashoutEnabled !== undefined
+              ? input.cashoutEnabled
+              : row.cashout_enabled !== false;
           const updatedLive = await client.query(
             `update football_matches
                 set status = 'live',
@@ -6001,6 +7224,8 @@ class PostgresStore {
                     live_minute = $4,
                     live_period = $5,
                     live_updated_at = $6,
+                    live_betting_enabled = $7,
+                    cashout_enabled = $8,
                     closed_at = coalesce(closed_at, now()),
                     updated_at = now()
               where id = $1
@@ -6012,6 +7237,8 @@ class PostgresStore {
               live.minute,
               live.period,
               live.updatedAt,
+              nextLiveBetting,
+              nextCashout,
             ],
           );
           row = updatedLive.rows[0];
@@ -6024,7 +7251,6 @@ class PostgresStore {
         allowPastStartsAt: true,
         allowEmptyMarkets: true,
       });
-      const odds = fields.markets.oddsMilli;
       let status = 'open';
       let closedAt = null;
       if (live) {
@@ -6035,62 +7261,54 @@ class PostgresStore {
         closedAt = now;
       }
       const id = newId('match');
+      const columns = [
+        'id',
+        'sport',
+        'home_team',
+        'away_team',
+        'competition',
+        'starts_at',
+        'status',
+        ...this._footballMarketColumns(),
+        'source',
+        'external_id',
+        'ai_managed',
+        'live_home_goals',
+        'live_away_goals',
+        'live_minute',
+        'live_period',
+        'live_updated_at',
+        'closed_at',
+        'home_team_logo',
+        'away_team_logo',
+      ];
+      const params = [
+        id,
+        fields.sport,
+        fields.homeTeam,
+        fields.awayTeam,
+        fields.competition,
+        fields.startsAt,
+        status,
+        ...this._footballMarketColumnValues(fields),
+        source,
+        externalId,
+        input.aiManaged !== false,
+        live ? live.homeGoals : null,
+        live ? live.awayGoals : null,
+        live ? live.minute : null,
+        live ? live.period : null,
+        live ? live.updatedAt : null,
+        closedAt,
+        fields.homeTeamLogo ?? null,
+        fields.awayTeamLogo ?? null,
+      ];
+      const placeholders = params.map((_, index) => `$${index + 1}`);
       const inserted = await client.query(
-        `insert into football_matches
-           (id, sport, home_team, away_team, competition, starts_at, status,
-            match_result_enabled, double_chance_enabled, totals_enabled,
-            handicap_enabled, draw_no_bet_enabled, totals_line_milli,
-            handicap_line_milli, home_odds_milli, draw_odds_milli,
-            away_odds_milli, home_or_draw_odds_milli, home_or_away_odds_milli,
-            draw_or_away_odds_milli, over_odds_milli, under_odds_milli,
-            handicap_home_odds_milli, handicap_away_odds_milli,
-            draw_no_bet_home_odds_milli, draw_no_bet_away_odds_milli,
-            source, external_id, ai_managed,
-            live_home_goals, live_away_goals, live_minute, live_period,
-            live_updated_at, closed_at, home_team_logo, away_team_logo)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-                 $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
-                 $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37)
+        `insert into football_matches (${columns.join(', ')})
+         values (${placeholders.join(', ')})
          returning *`,
-        [
-          id,
-          fields.sport,
-          fields.homeTeam,
-          fields.awayTeam,
-          fields.competition,
-          fields.startsAt,
-          status,
-          fields.markets.matchResult,
-          fields.markets.doubleChance,
-          fields.markets.totals,
-          fields.markets.handicap,
-          fields.markets.drawNoBet,
-          fields.markets.totalsLineMilli,
-          fields.markets.handicapLineMilli ?? null,
-          odds.home,
-          odds.draw,
-          odds.away,
-          odds.homeOrDraw,
-          odds.homeOrAway,
-          odds.drawOrAway,
-          odds.over,
-          odds.under,
-          odds.handicapHome,
-          odds.handicapAway,
-          odds.drawNoBetHome,
-          odds.drawNoBetAway,
-          source,
-          externalId,
-          input.aiManaged !== false,
-          live ? live.homeGoals : null,
-          live ? live.awayGoals : null,
-          live ? live.minute : null,
-          live ? live.period : null,
-          live ? live.updatedAt : null,
-          closedAt,
-          fields.homeTeamLogo ?? null,
-          fields.awayTeamLogo ?? null,
-        ],
+        params,
       );
       return { match: this._mapFootballMatch(inserted.rows[0]), created: true };
     });
@@ -6116,10 +7334,33 @@ class PostgresStore {
       if (match.status === 'cancelled') {
         throw new ApiError('match_cancelled', 'Ce match a été annulé', 409);
       }
+      for (const key of ['liveBettingEnabled', 'cashoutEnabled']) {
+        if (input[key] !== undefined && typeof input[key] !== 'boolean') {
+          throw new ApiError(
+            'invalid_body',
+            `${key} doit valoir true ou false`,
+          );
+        }
+      }
       const live = football.normalizeLiveState(input, {
         now: Date.now(),
         sport: match.sport,
       });
+      const scoreChanged = Boolean(
+        match.live &&
+          (match.live.homeGoals !== live.homeGoals ||
+            match.live.awayGoals !== live.awayGoals),
+      );
+      const nextLiveBetting =
+        input.liveBettingEnabled !== undefined
+          ? input.liveBettingEnabled
+          : scoreChanged
+            ? false
+            : Boolean(match.liveBettingEnabled);
+      const nextCashout =
+        input.cashoutEnabled !== undefined
+          ? input.cashoutEnabled
+          : match.cashoutEnabled !== false;
       const updated = await client.query(
         `update football_matches
             set status = 'live',
@@ -6128,6 +7369,8 @@ class PostgresStore {
                 live_minute = $4,
                 live_period = $5,
                 live_updated_at = $6,
+                live_betting_enabled = $7,
+                cashout_enabled = $8,
                 closed_at = coalesce(closed_at, now()),
                 updated_at = now()
           where id = $1
@@ -6139,6 +7382,8 @@ class PostgresStore {
           live.minute,
           live.period,
           live.updatedAt,
+          nextLiveBetting,
+          nextCashout,
         ],
       );
       return {
@@ -6158,6 +7403,35 @@ class PostgresStore {
         throw new ApiError('match_not_found', 'Match inconnu', 404);
       }
       const current = this._mapFootballMatch(found.rows[0]);
+      const body =
+        input == null || typeof input !== 'object' || Array.isArray(input)
+          ? {}
+          : input;
+      if (current.status === 'live') {
+        // En direct, seuls les interrupteurs live/cashout sont modifiables.
+        const allowed = new Set(['liveBettingEnabled', 'cashoutEnabled']);
+        if (Object.keys(body).some((key) => !allowed.has(key))) {
+          throw new ApiError(
+            'match_closed',
+            'Seul un match ouvert aux paris peut être modifié',
+            409,
+          );
+        }
+        const fields = football.resolveMatchFields(body, {
+          previous: current,
+          now: Date.now(),
+        });
+        const updated = await client.query(
+          `update football_matches
+              set live_betting_enabled = $2,
+                  cashout_enabled = $3,
+                  updated_at = now()
+            where id = $1
+            returning *`,
+          [matchId, fields.liveBettingEnabled, fields.cashoutEnabled],
+        );
+        return this._mapFootballMatch(updated.rows[0]);
+      }
       if (current.status !== 'open') {
         throw new ApiError(
           'match_closed',
@@ -6165,38 +7439,19 @@ class PostgresStore {
           409,
         );
       }
-      const fields = football.resolveMatchFields(input, {
+      const fields = football.resolveMatchFields(body, {
         previous: current,
         now: Date.now(),
       });
-      const odds = fields.markets.oddsMilli;
       const updated = await client.query(
         `update football_matches
             set home_team = $2,
                 away_team = $3,
                 competition = $4,
                 starts_at = $5,
-                match_result_enabled = $6,
-                double_chance_enabled = $7,
-                totals_enabled = $8,
-                handicap_enabled = $9,
-                draw_no_bet_enabled = $10,
-                totals_line_milli = $11,
-                handicap_line_milli = $12,
-                home_odds_milli = $13,
-                draw_odds_milli = $14,
-                away_odds_milli = $15,
-                home_or_draw_odds_milli = $16,
-                home_or_away_odds_milli = $17,
-                draw_or_away_odds_milli = $18,
-                over_odds_milli = $19,
-                under_odds_milli = $20,
-                handicap_home_odds_milli = $21,
-                handicap_away_odds_milli = $22,
-                draw_no_bet_home_odds_milli = $23,
-                draw_no_bet_away_odds_milli = $24,
-                home_team_logo = $25,
-                away_team_logo = $26,
+                ${this._footballMarketSetClause(6)},
+                home_team_logo = $41,
+                away_team_logo = $42,
                 updated_at = now()
           where id = $1
           returning *`,
@@ -6206,25 +7461,7 @@ class PostgresStore {
           fields.awayTeam,
           fields.competition,
           fields.startsAt,
-          fields.markets.matchResult,
-          fields.markets.doubleChance,
-          fields.markets.totals,
-          fields.markets.handicap,
-          fields.markets.drawNoBet,
-          fields.markets.totalsLineMilli,
-          fields.markets.handicapLineMilli ?? null,
-          odds.home,
-          odds.draw,
-          odds.away,
-          odds.homeOrDraw,
-          odds.homeOrAway,
-          odds.drawOrAway,
-          odds.over,
-          odds.under,
-          odds.handicapHome,
-          odds.handicapAway,
-          odds.drawNoBetHome,
-          odds.drawNoBetAway,
+          ...this._footballMarketColumnValues(fields),
           fields.homeTeamLogo ?? null,
           fields.awayTeamLogo ?? null,
         ],
@@ -6241,7 +7478,12 @@ class PostgresStore {
     return result.rowCount ? this._mapFootballMatch(result.rows[0]) : null;
   }
 
-  async listFootballMatches({ status = null, limit = 50, sport = null } = {}) {
+  async listFootballMatches({
+    status = null,
+    limit = 50,
+    sport = null,
+    includeArchivedSettled = false,
+  } = {}) {
     const filter = status && status !== 'all' ? String(status) : null;
     const sportFilter =
       sport && sport !== 'all' ? football.normalizeSport(sport) : null;
@@ -6266,6 +7508,14 @@ class PostgresStore {
     } else if (filter === 'settled') {
       params.push(filter);
       clauses.push(`status = $${params.length}`);
+      if (!includeArchivedSettled) {
+        params.push(
+          new Date(Date.now() - football.FOOTBALL_SETTLED_VISIBLE_MS),
+        );
+        clauses.push(
+          `coalesce(settled_at, updated_at) > $${params.length}::timestamptz`,
+        );
+      }
       order = 'settled_at desc, updated_at desc';
     } else if (filter === 'cancelled') {
       params.push(filter);
@@ -6391,13 +7641,14 @@ class PostgresStore {
           throw new ApiError('match_not_found', 'Match inconnu', 404);
         }
         const match = this._mapFootballMatch(matchRes.rows[0]);
-        if (match.status !== 'open' || !match.bettingOpen) {
+        if (!match.bettingOpen) {
           throw new ApiError(
             'betting_closed',
             'Les paris sont fermés pour ce match',
             409,
           );
         }
+        const isLive = match.status === 'live';
         const normalized = football.normalizeBetSelection(market, selection, {
           sport: match.sport,
         });
@@ -6444,9 +7695,9 @@ class PostgresStore {
           `insert into football_bets
              (id, match_id, user_id, market, selection, selection_label,
               odds_milli, line_milli, stake_gnf, status, payout_gnf, net_gnf,
-              balance_after_gnf, transaction_id, idempotency_key)
+              balance_after_gnf, transaction_id, idempotency_key, is_live)
            values ($1, $2, $3, $4, $5, $6, $7, $8, $9::bigint, 'pending',
-                   0, $10::bigint, $11::bigint, $12, $13)
+                   0, $10::bigint, $11::bigint, $12, $13, $14)
            returning *`,
           [
             newId('fbbet'),
@@ -6465,6 +7716,7 @@ class PostgresStore {
             balanceAfterGNF,
             transactionId,
             key,
+            isLive,
           ],
         );
         return {
@@ -6537,18 +7789,20 @@ class PostgresStore {
           }),
         );
         const legs = [];
+        let comboIsLive = false;
         for (const [position, item] of normalized.entries()) {
           const match = matchesById.get(item.matchId);
           if (!match) {
             throw new ApiError('match_not_found', 'Match inconnu', 404);
           }
-          if (match.status !== 'open' || !match.bettingOpen) {
+          if (!match.bettingOpen) {
             throw new ApiError(
               'betting_closed',
               'Les paris sont fermés pour ce match',
               409,
             );
           }
+          if (match.status === 'live') comboIsLive = true;
           const checked = football.normalizeBetSelection(item.market, item.selection, {
             sport: match.sport,
           });
@@ -6621,9 +7875,9 @@ class PostgresStore {
           `insert into football_combo_bets
              (id, user_id, selection_label, odds_milli, stake_gnf, status,
               payout_gnf, net_gnf, balance_after_gnf, transaction_id,
-              idempotency_key)
+              idempotency_key, is_live)
            values ($1, $2, $3, $4, $5::bigint, 'pending', 0, $6::bigint,
-                   $7::bigint, $8, $9)
+                   $7::bigint, $8, $9, $10)
            returning *`,
           [
             comboId,
@@ -6635,6 +7889,7 @@ class PostgresStore {
             balanceAfterGNF,
             transactionId,
             key,
+            comboIsLive,
           ],
         );
         for (const leg of legs) {
@@ -6883,7 +8138,10 @@ class PostgresStore {
     return { settled: true, outcome: newStatus, payoutGNF };
   }
 
-  async settleFootballMatch(matchId, { homeGoals, awayGoals } = {}) {
+  async settleFootballMatch(
+    matchId,
+    { homeGoals, awayGoals, halfTimeHomeGoals, halfTimeAwayGoals } = {},
+  ) {
     return withTransaction(this.pool, async (client) => {
       const found = await client.query(
         'select * from football_matches where id = $1 for update',
@@ -6899,6 +8157,13 @@ class PostgresStore {
       const score = football.validateScore(homeGoals, awayGoals, {
         sport: match.sport,
       });
+      const halfTimeScore = football.normalizeHalfTimeScore(
+        halfTimeHomeGoals,
+        halfTimeAwayGoals,
+        score,
+        { sport: match.sport },
+      );
+      const settleOptions = { halfTimeScore };
       if (match.status === 'settled') {
         if (
           match.score &&
@@ -6973,7 +8238,7 @@ class PostgresStore {
       let totalPayoutGNF = 0;
       for (const row of pendingRes.rows) {
         const bet = this._mapFootballBet(row);
-        const outcome = football.selectionOutcome(bet, score);
+        const outcome = football.selectionOutcome(bet, score, settleOptions);
         if (outcome === 'won') {
           const payout = football.footballPayoutGNF(bet.stakeGNF, bet.oddsMilli);
           const balance = await this._lockWallet(client, bet.userId);
@@ -7064,7 +8329,7 @@ class PostgresStore {
       );
       for (const legRow of comboLegRes.rows) {
         const leg = this._mapFootballComboLeg(legRow);
-        const legStatus = football.selectionOutcome(leg, score);
+        const legStatus = football.selectionOutcome(leg, score, settleOptions);
         const comboOutcome = await this._resolveFootballComboLeg(client, {
           comboId: leg.comboBetId,
           matchId,
@@ -7094,11 +8359,20 @@ class PostgresStore {
             set status = 'settled',
                 home_goals = $2,
                 away_goals = $3,
+                half_time_home_goals = $4,
+                half_time_away_goals = $5,
+                live_betting_enabled = false,
                 settled_at = now(),
                 updated_at = now()
           where id = $1
           returning *`,
-        [matchId, score.homeGoals, score.awayGoals],
+        [
+          matchId,
+          score.homeGoals,
+          score.awayGoals,
+          halfTimeScore ? halfTimeScore.homeGoals : null,
+          halfTimeScore ? halfTimeScore.awayGoals : null,
+        ],
       );
       return {
         match: this._mapFootballMatch(updated.rows[0]),
@@ -7236,6 +8510,7 @@ class PostgresStore {
       const updated = await client.query(
         `update football_matches
             set status = 'cancelled',
+                live_betting_enabled = false,
                 cancelled_at = now(),
                 cancel_reason = $2,
                 updated_at = now()
@@ -7251,6 +8526,457 @@ class PostgresStore {
         duplicated: false,
       };
     });
+  }
+
+  async cashoutFootballBet({ userId, betId, idempotencyKey } = {}) {
+    const id = String(betId ?? '');
+    const rawKey =
+      typeof idempotencyKey === 'string' ? idempotencyKey.trim() : '';
+    const key = rawKey.slice(0, 100);
+    try {
+      return await withTransaction(this.pool, async (client) => {
+        const singleRes = await client.query(
+          'select * from football_bets where id = $1 for update',
+          [id],
+        );
+        const comboRes = singleRes.rowCount
+          ? { rowCount: 0, rows: [] }
+          : await client.query(
+              'select * from football_combo_bets where id = $1 for update',
+              [id],
+            );
+        const isCombo = !singleRes.rowCount;
+        const row = isCombo ? comboRes.rows[0] : singleRes.rows[0];
+        if (!row || row.user_id !== userId) {
+          throw new ApiError('bet_not_found', 'Pari inconnu', 404);
+        }
+        if (isCombo) {
+          const legs = await this._footballComboLegRows(client, row.id);
+          const bet = this._mapFootballComboBet(row, legs);
+          const matches = await this._footballMatchesMap(
+            client,
+            legs.map((leg) => leg.matchId),
+          );
+          if (bet.status === 'cashed_out') {
+            const txRes = bet.payoutTransactionId
+              ? await client.query('select * from transactions where id = $1', [
+                  bet.payoutTransactionId,
+                ])
+              : { rowCount: 0, rows: [] };
+            return {
+              bet,
+              match: null,
+              matches,
+              transaction: txRes.rowCount
+                ? this._mapTransaction(txRes.rows[0])
+                : null,
+              balanceGNF: bet.balanceAfterGNF,
+              duplicated: true,
+            };
+          }
+          if (bet.status !== 'pending') {
+            throw new ApiError(
+              'bet_not_cashable',
+              'Ce pari n’est plus en attente : cashout impossible',
+              409,
+            );
+          }
+          const offer = football.cashoutOfferGNF({
+            bet,
+            matchesById: matches,
+          });
+          if (!offer) {
+            throw new ApiError(
+              'cashout_unavailable',
+              'Le cashout n’est pas disponible pour ce pari',
+              409,
+            );
+          }
+          const balance = await this._lockWallet(client, userId);
+          const balanceAfterGNF = balance + offer;
+          await client.query(
+            `update wallets
+                set balance_gnf = balance_gnf + $1::bigint, updated_at = now()
+              where user_id = $2`,
+            [offer, userId],
+          );
+          const transactionId = newId('tx');
+          const transactionKey = key
+            ? `cashout:${bet.id}:${key}`
+            : `cashout:${bet.id}`;
+          const insertedTx = await client.query(
+            `insert into transactions
+               (id, user_id, kind, amount_gnf, status, reference,
+                idempotency_key, settled_at)
+             values ($1, $2, 'football_cashout', $3::bigint, 'completed',
+                     'football', $4, now())
+             returning *`,
+            [transactionId, userId, offer, transactionKey],
+          );
+          const updated = await client.query(
+            `update football_combo_bets
+                set status = 'cashed_out',
+                    payout_gnf = $2::bigint,
+                    net_gnf = $2::bigint - stake_gnf,
+                    balance_after_gnf = $3::bigint,
+                    payout_transaction_id = $4,
+                    settled_at = now()
+              where id = $1
+              returning *`,
+            [bet.id, offer, balanceAfterGNF, transactionId],
+          );
+          return {
+            bet: this._mapFootballComboBet(updated.rows[0], legs),
+            match: null,
+            matches,
+            transaction: this._mapTransaction(insertedTx.rows[0]),
+            balanceGNF: balanceAfterGNF,
+            duplicated: false,
+          };
+        }
+
+        const bet = this._mapFootballBet(row);
+        const matchRes = await client.query(
+          'select * from football_matches where id = $1',
+          [bet.matchId],
+        );
+        const match = matchRes.rowCount
+          ? this._mapFootballMatch(matchRes.rows[0])
+          : null;
+        if (bet.status === 'cashed_out') {
+          const txRes = bet.payoutTransactionId
+            ? await client.query('select * from transactions where id = $1', [
+                bet.payoutTransactionId,
+              ])
+            : { rowCount: 0, rows: [] };
+          return {
+            bet,
+            match,
+            transaction: txRes.rowCount
+              ? this._mapTransaction(txRes.rows[0])
+              : null,
+            balanceGNF: bet.balanceAfterGNF,
+            duplicated: true,
+          };
+        }
+        if (bet.status !== 'pending') {
+          throw new ApiError(
+            'bet_not_cashable',
+            'Ce pari n’est plus en attente : cashout impossible',
+            409,
+          );
+        }
+        const offer = football.cashoutOfferGNF({ bet, match });
+        if (!offer) {
+          throw new ApiError(
+            'cashout_unavailable',
+            'Le cashout n’est pas disponible pour ce pari',
+            409,
+          );
+        }
+        const balance = await this._lockWallet(client, userId);
+        const balanceAfterGNF = balance + offer;
+        await client.query(
+          `update wallets
+              set balance_gnf = balance_gnf + $1::bigint, updated_at = now()
+            where user_id = $2`,
+          [offer, userId],
+        );
+        const transactionId = newId('tx');
+        const transactionKey = key
+          ? `cashout:${bet.id}:${key}`
+          : `cashout:${bet.id}`;
+        const insertedTx = await client.query(
+          `insert into transactions
+             (id, user_id, kind, amount_gnf, status, reference,
+              idempotency_key, settled_at)
+           values ($1, $2, 'football_cashout', $3::bigint, 'completed',
+                   'football', $4, now())
+           returning *`,
+          [transactionId, userId, offer, transactionKey],
+        );
+        const updated = await client.query(
+          `update football_bets
+              set status = 'cashed_out',
+                  payout_gnf = $2::bigint,
+                  net_gnf = $2::bigint - stake_gnf,
+                  balance_after_gnf = $3::bigint,
+                  payout_transaction_id = $4,
+                  settled_at = now()
+            where id = $1
+            returning *`,
+          [bet.id, offer, balanceAfterGNF, transactionId],
+        );
+        return {
+          bet: this._mapFootballBet(updated.rows[0]),
+          match,
+          transaction: this._mapTransaction(insertedTx.rows[0]),
+          balanceGNF: balanceAfterGNF,
+          duplicated: false,
+        };
+      });
+    } catch (error) {
+      // Double clic concurrent : la seconde transaction retrouve le pari déjà
+      // encaissé (statut cashed_out) ou la clé d'idempotence du mouvement.
+      if (error && (error.code === '23505' || error.code === '40001')) {
+        return this.cashoutFootballBet({ userId, betId, idempotencyKey });
+      }
+      throw error;
+    }
+  }
+
+  // --- Codes promo et bonus d'inscription --------------------------------
+
+  _mapPromoCode(row, now = Date.now()) {
+    if (!row) return null;
+    const record = {
+      code: row.code,
+      amountGNF: Number(row.amount_gnf),
+      maxRedemptions:
+        row.max_redemptions == null ? null : Number(row.max_redemptions),
+      redemptionCount: Number(row.redemption_count ?? 0),
+      active: Boolean(row.active),
+      expiresAt: row.expires_at ? new Date(row.expires_at) : null,
+      createdAt: new Date(row.created_at),
+      updatedAt: new Date(row.updated_at),
+    };
+    return {
+      ...record,
+      expired: promo.isPromoExpired(record, now),
+    };
+  }
+
+  /**
+   * Crédite le bonus d'inscription (SIGNUP_BONUS_GNF) à un compte qui vient
+   * d'être créé dans la transaction `client`, avec une clé d'idempotence
+   * unique. Retourne la transaction créée, ou null si le bonus est désactivé
+   * ou déjà versé.
+   */
+  async _grantSignupBonus(client, userId) {
+    const amountGNF = promo.resolveSignupBonusGnf();
+    if (!amountGNF) return null;
+    const already = await client.query(
+      `select 1 from transactions
+        where user_id = $1 and idempotency_key = 'signup_bonus'`,
+      [userId],
+    );
+    if (already.rowCount) return null;
+    await client.query(
+      `update wallets
+          set balance_gnf = balance_gnf + $1::bigint, updated_at = now()
+        where user_id = $2`,
+      [amountGNF, userId],
+    );
+    const inserted = await client.query(
+      `insert into transactions
+         (id, user_id, kind, amount_gnf, status, reference,
+          idempotency_key, settled_at)
+       values ($1, $2, 'signup_bonus', $3::bigint, 'completed',
+               'signup', 'signup_bonus', now())
+       returning *`,
+      [newId('tx'), userId, amountGNF],
+    );
+    return this._mapTransaction(inserted.rows[0]);
+  }
+
+  async createPromoCode(input = {}) {
+    if (input == null || typeof input !== 'object' || Array.isArray(input)) {
+      throw new ApiError('invalid_body', 'Données du code promo invalides');
+    }
+    const amountGNF = promo.normalizePromoAmountGnf(input.amountGNF);
+    const maxRedemptions = promo.normalizeMaxRedemptions(
+      input.maxRedemptions,
+    );
+    const active =
+      input.active === undefined ? true : promo.normalizePromoActive(input.active);
+    const expiresAt = promo.normalizePromoExpiresAt(input.expiresAt, {
+      now: Date.now(),
+    });
+    let code;
+    if (input.code !== undefined && input.code !== null && input.code !== '') {
+      code = promo.normalizePromoCode(input.code);
+    } else {
+      do {
+        code = promo.generatePromoCode();
+      } while (
+        (
+          await this.pool.query(
+            'select 1 from promo_codes where code = $1',
+            [code],
+          )
+        ).rowCount
+      );
+    }
+    try {
+      const inserted = await this.pool.query(
+        `insert into promo_codes
+           (code, amount_gnf, max_redemptions, active, expires_at)
+         values ($1, $2::bigint, $3, $4, $5)
+         returning *`,
+        [code, amountGNF, maxRedemptions, active, expiresAt],
+      );
+      return this._mapPromoCode(inserted.rows[0]);
+    } catch (error) {
+      if (error && error.code === '23505') {
+        throw new ApiError('promo_exists', 'Ce code promo existe déjà', 409);
+      }
+      throw error;
+    }
+  }
+
+  async listPromoCodes() {
+    const result = await this.pool.query(
+      'select * from promo_codes order by created_at desc, code asc',
+    );
+    return result.rows.map((row) => this._mapPromoCode(row));
+  }
+
+  async updatePromoCode(rawCode, input = {}) {
+    const code = promo.normalizePromoCode(rawCode);
+    if (input == null || typeof input !== 'object' || Array.isArray(input)) {
+      throw new ApiError('invalid_body', 'Données du code promo invalides');
+    }
+    return withTransaction(this.pool, async (client) => {
+      const found = await client.query(
+        'select * from promo_codes where code = $1 for update',
+        [code],
+      );
+      if (!found.rowCount) {
+        throw new ApiError('promo_not_found', 'Code promo inconnu', 404);
+      }
+      const current = this._mapPromoCode(found.rows[0]);
+      const amountGNF =
+        input.amountGNF === undefined
+          ? current.amountGNF
+          : promo.normalizePromoAmountGnf(input.amountGNF);
+      const maxRedemptions =
+        input.maxRedemptions === undefined
+          ? current.maxRedemptions
+          : promo.normalizeMaxRedemptions(input.maxRedemptions);
+      const active =
+        input.active === undefined
+          ? current.active
+          : promo.normalizePromoActive(input.active);
+      const expiresAt =
+        input.expiresAt === undefined
+          ? current.expiresAt
+          : promo.normalizePromoExpiresAt(input.expiresAt, {
+              now: Date.now(),
+              allowPast: true,
+            });
+      const updated = await client.query(
+        `update promo_codes
+            set amount_gnf = $2::bigint,
+                max_redemptions = $3,
+                active = $4,
+                expires_at = $5,
+                updated_at = now()
+          where code = $1
+          returning *`,
+        [code, amountGNF, maxRedemptions, active, expiresAt],
+      );
+      return this._mapPromoCode(updated.rows[0]);
+    });
+  }
+
+  async redeemPromoCode(userId, rawCode) {
+    const code = promo.normalizePromoCode(rawCode);
+    try {
+      return await withTransaction(this.pool, async (client) => {
+        const userRes = await client.query(
+          'select id from users where id = $1',
+          [userId],
+        );
+        if (!userRes.rowCount) {
+          throw new ApiError('user_not_found', 'Utilisateur inconnu', 404);
+        }
+        const found = await client.query(
+          'select * from promo_codes where code = $1 for update',
+          [code],
+        );
+        if (!found.rowCount) {
+          throw new ApiError('promo_not_found', 'Code promo inconnu', 404);
+        }
+        const record = this._mapPromoCode(found.rows[0]);
+        if (!record.active) {
+          throw new ApiError(
+            'promo_inactive',
+            'Ce code promo n’est plus actif',
+            409,
+          );
+        }
+        if (record.expired) {
+          throw new ApiError('promo_expired', 'Ce code promo a expiré', 409);
+        }
+        const already = await client.query(
+          'select 1 from promo_redemptions where user_id = $1 and code = $2',
+          [userId, code],
+        );
+        if (already.rowCount) {
+          throw new ApiError(
+            'promo_already_redeemed',
+            'Vous avez déjà utilisé ce code promo',
+            409,
+          );
+        }
+        if (
+          record.maxRedemptions != null &&
+          record.redemptionCount >= record.maxRedemptions
+        ) {
+          throw new ApiError(
+            'promo_exhausted',
+            'Ce code promo a atteint son nombre maximal d’utilisations',
+            409,
+          );
+        }
+        const balance = await this._lockWallet(client, userId);
+        const balanceAfterGNF = balance + record.amountGNF;
+        await client.query(
+          `update wallets
+              set balance_gnf = balance_gnf + $1::bigint, updated_at = now()
+            where user_id = $2`,
+          [record.amountGNF, userId],
+        );
+        const transactionId = newId('tx');
+        const insertedTx = await client.query(
+          `insert into transactions
+             (id, user_id, kind, amount_gnf, status, reference,
+              idempotency_key, settled_at)
+           values ($1, $2, 'promo_code', $3::bigint, 'completed',
+                   $4, $5, now())
+           returning *`,
+          [transactionId, userId, record.amountGNF, code, `promo:${code}`],
+        );
+        await client.query(
+          `insert into promo_redemptions
+             (id, code, user_id, amount_gnf, transaction_id)
+           values ($1, $2, $3, $4::bigint, $5)`,
+          [newId('promo_redemption'), code, userId, record.amountGNF, transactionId],
+        );
+        const updated = await client.query(
+          `update promo_codes
+              set redemption_count = redemption_count + 1,
+                  updated_at = now()
+            where code = $1
+            returning *`,
+          [code],
+        );
+        return {
+          promo: this._mapPromoCode(updated.rows[0]),
+          transaction: this._mapTransaction(insertedTx.rows[0]),
+          balanceGNF: balanceAfterGNF,
+        };
+      });
+    } catch (error) {
+      if (error && error.code === '23505') {
+        throw new ApiError(
+          'promo_already_redeemed',
+          'Vous avez déjà utilisé ce code promo',
+          409,
+        );
+      }
+      throw error;
+    }
   }
 }
 
