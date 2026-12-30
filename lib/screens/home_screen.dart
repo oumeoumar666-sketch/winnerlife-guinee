@@ -8,9 +8,11 @@ import '../football/football_logic.dart';
 import '../football/football_match_screen.dart';
 import '../football/football_style.dart';
 import '../models/public_app_config.dart';
+import '../models/public_stats.dart';
 import '../routes.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
+import '../widgets/community_proof.dart';
 import '../widgets/game_art.dart';
 import '../widgets/game_hero_card.dart';
 
@@ -50,6 +52,7 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _loadingMatches = false;
   bool _matchesLoaded = false;
   String? _matchesError;
+  PublicStats? _stats;
 
   @override
   void initState() {
@@ -58,7 +61,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _loadAll() async {
-    await Future.wait([_loadBalance(), _loadConfig()]);
+    await Future.wait([_loadBalance(), _loadConfig(), _loadStats()]);
     if (!mounted) return;
     if (_config.maintenanceEnabled) return;
     if (_config.isGameEnabled('football')) {
@@ -128,6 +131,14 @@ class _HomeScreenState extends State<HomeScreen> {
     if (!mounted) return;
     setState(() {
       _config = PublicAppConfig.fromResponse(response);
+    });
+  }
+
+  Future<void> _loadStats() async {
+    final response = await ApiService.fetchPublicStats();
+    if (!mounted) return;
+    setState(() {
+      _stats = PublicStats.fromResponse(response);
     });
   }
 
@@ -472,6 +483,14 @@ class _HomeScreenState extends State<HomeScreen> {
         onWithdraw: () => _openWallet(1),
         onRefresh: _loadBalance,
       ),
+      if (_stats case final stats? when stats.hasActivity) ...[
+        const SizedBox(height: 22),
+        CommunityHighlights(stats: stats),
+        if (stats.recentWinners.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          WinnersFeedCard(stats: stats, maxWinners: 3),
+        ],
+      ],
       if (footballEnabled) ...[
         const SizedBox(height: 26),
         _buildMatchesSection(),

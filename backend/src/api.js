@@ -445,6 +445,7 @@ function createApi({
     '/health',
     '/auth/config',
     '/settings/public',
+    '/stats/public',
     '/payments/config',
     '/football/config',
     '/casino/config',
@@ -546,6 +547,20 @@ function createApi({
     try {
       const config = await store.getAppConfig();
       res.json({ success: true, ...serializePublicAppConfig(config) });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // Preuve sociale publique : nombre de joueurs, paris et gains réels, avec
+  // les derniers gains abrégés (prénom + initiale, aucun contact). Aucun
+  // chiffre n'est simulé : la page se rabat sur ses arguments de confiance
+  // quand la communauté est encore vide.
+  router.get('/stats/public', async (req, res, next) => {
+    try {
+      const stats = await store.getPublicStats();
+      res.set('Cache-Control', 'no-store');
+      res.json({ success: true, ...stats });
     } catch (error) {
       next(error);
     }

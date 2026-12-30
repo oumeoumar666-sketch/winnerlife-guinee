@@ -58,6 +58,11 @@ Application Flutter de jeux multijoueur et de tournois en francs guinéens
   écran de maintenance avec message et bouton « Réessayer », bandeau
   d'annonce, jeux désactivés masqués (y compris les raccourcis et bandeaux
   associés, avec un état vide si aucun jeu n'est disponible).
+- preuve sociale réelle : l'accueil visiteur, la connexion et l'accueil joueur
+  lisent `/api/stats/public` (joueurs inscrits, paris, gains versés et derniers
+  gains abrégés prénom + initiale). Aucun chiffre ni témoignage n'est inventé :
+  chaque bloc disparaît quand les compteurs réels sont à zéro ou si l'API ne
+  répond pas.
 
 ## Structure de l'application
 
@@ -69,6 +74,7 @@ lib/
 ├── routes.dart                # noms de routes et arguments typés
 ├── api_service.dart           # client HTTP + session
 ├── models/public_app_config.dart  # réglages publics (maintenance, annonce, jeux)
+├── models/public_stats.dart       # statistiques publiques réelles (preuve sociale)
 ├── socket_service.dart        # client temps réel
 ├── services/
 │   ├── session_service.dart   # persistance locale de la session
@@ -94,7 +100,7 @@ lib/
 ├── casino/                    # roulette, machine à sous, Aviator
 ├── football/                  # paris sportifs : liste, fiche match, modèles
 ├── theme/app_theme.dart       # palette « Nuit d'Or » et thème Material 3
-├── widgets/                   # cartes d'univers, dialogues, badges, cadre PC
+├── widgets/                   # cartes d'univers, preuve sociale, dialogues, badges
 └── utils/formatters.dart      # montants, dates et libellés
 ```
 

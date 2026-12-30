@@ -101,6 +101,12 @@ class ApiService {
   static Future<Map<String, dynamic>> fetchPublicSettings() =>
       _get('/settings/public');
 
+  /// Statistiques publiques réelles (joueurs, paris, gains, derniers gagnants).
+  /// Le serveur seul calcule ces chiffres ; en cas d'échec la réponse contient
+  /// `success: false` et les écrans n'affichent aucune preuve sociale.
+  static Future<Map<String, dynamic>> fetchPublicStats() =>
+      _get('/stats/public');
+
   /// Demande un code de connexion par e-mail.
   static Future<Map<String, dynamic>> requestEmailCode(String address) =>
       _post('/auth/request-email-code', {'email': address.trim()});
@@ -581,10 +587,7 @@ class ApiService {
   /// son expiration et son plafond, et crédite une seule fois par joueur.
   static Future<Map<String, dynamic>> redeemPromo(String code) async {
     if (!isAuthenticated) {
-      return const {
-        'success': false,
-        'error': 'Vous n\'êtes pas connecté.',
-      };
+      return const {'success': false, 'error': 'Vous n\'êtes pas connecté.'};
     }
     final trimmed = code.trim();
     if (trimmed.isEmpty) {

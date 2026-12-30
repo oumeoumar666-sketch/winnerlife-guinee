@@ -115,7 +115,9 @@ function createFakeSakitoo(apiKey) {
 
       if (req.method === 'POST' && req.url === '/api/otp/send') {
         state.sequence += 1;
-        const otpId = `otp_${state.sequence}`;
+        // Préfixe distinct de `potp_…` (identifiant de défi local) pour que
+        // les tests d'absence de fuite ne confondent pas les deux chaînes.
+        const otpId = `sakitoo_otp_${state.sequence}`;
         const code = String(100000 + ((state.sequence * 7919) % 899999));
         const maxAttempts = Number.isInteger(body.max_attempts)
           ? body.max_attempts
@@ -250,7 +252,7 @@ function latestOtpForPhone(state, phone) {
   let latest = null;
   for (const otp of state.otps.values()) {
     if (otp.phone !== phone) continue;
-    if (!latest || Number(otp.id.slice(4)) > Number(latest.id.slice(4))) {
+    if (!latest || Number(otp.id.split('_').pop()) > Number(latest.id.split('_').pop())) {
       latest = otp;
     }
   }

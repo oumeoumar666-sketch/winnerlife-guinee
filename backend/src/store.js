@@ -100,6 +100,37 @@ function displayNameForEmail(email) {
   return local ? `Joueur ${local.slice(0, 24)}` : 'Joueur WinnerLife';
 }
 
+// Libellés publics des jeux de casino pour le fil des gains récents.
+const PUBLIC_CASINO_LABELS = {
+  roulette: 'Roulette',
+  slots: 'Machine à sous',
+  aviator: 'Aviator',
+};
+
+/**
+ * Nom public abrégé d'un gagnant : jamais de contact, ni de nom complet.
+ * Les pseudos générés (« Joueur 1234 ») sont conservés tels quels ; un nom
+ * civil est réduit au prénom suivi de l'initiale (« Mamadou D. »).
+ */
+function publicWinnerName(displayName) {
+  const raw = String(displayName ?? '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!raw) return 'Joueur WinnerLife';
+  if (/^Joueur\b/i.test(raw)) return raw.slice(0, 24);
+  const parts = raw.split(' ');
+  if (parts.length === 1) return parts[0].slice(0, 18);
+  const first = parts[0].slice(0, 16);
+  const last = parts[parts.length - 1].slice(0, 1).toUpperCase();
+  return `${first} ${last}.`;
+}
+
+function publicCasinoLabel(game) {
+  return PUBLIC_CASINO_LABELS[String(game ?? '').toLowerCase()] ?? 'Casino';
+}
+
+const PUBLIC_WINNERS_LIMIT = 8;
+
 // ---------------------------------------------------------------------------
 // Validation des dossiers KYC
 // ---------------------------------------------------------------------------
@@ -1402,6 +1433,125 @@ class MemoryStore {
       operators: [...operators.values()].sort(
         (a, b) => b.depositsGNF - a.depositsGNF,
       ),
+    };
+  }
+
+  /**
+   * Statistiques publiques réelles pour la preuve sociale de l'application :
+   * aucun chiffre n'est inventé et aucun contact n'est exposé. Seuls des
+   * gagnants récents abrégés (prénom + initiale) sont publiés.
+   */
+  async getPublicStats({ recentLimit = 6 } = {}) {
+    const now = new Date(this.clock());
+    const limit = clampLimit(recentLimit, 6, PUBLIC_WINNERS_LIMIT);
+    const winners = [];
+    let betsCount = 0;
+    let totalWonGNF = 0;
+
+    const addWinner = (userId, label, category, amountGNF, at) => {
+      const amount = Number(amountGNF);
+      if (!Number.isFinite(amount) || amount <= 0) return;
+      winners.push({
+        name: publicWinnerName(this.users.get(userId)?.displayName),
+        label,
+        category,
+        amountGNF: amount,
+        at: new Date(at ?? now),
+      });
+    };
+
+    for (const bet of this.footballBets.values()) {
+      betsCount += 1;
+      if (
+        (bet.status === 'won' || bet.status === 'cashed_out') &&
+        bet.payoutGNF > 0
+      ) {
+        totalWonGNF += bet.payoutGNF;
+        addWinner(
+          bet.userId,
+          bet.selectionLabel || 'Pari football',
+          'football',
+          bet.payoutGNF,
+          bet.settledAt ?? bet.createdAt,
+        );
+      }
+    }
+    for (const bet of this.footballComboBets.values()) {
+      betsCount += 1;
+      if (
+        (bet.status === 'won' || bet.status === 'cashed_out') &&
+        bet.payoutGNF > 0
+      ) {
+        totalWonGNF += bet.payoutGNF;
+        addWinner(
+          bet.userId,
+          bet.selectionLabel || 'Pari combiné',
+          'football',
+          bet.payoutGNF,
+          bet.settledAt ?? bet.createdAt,
+        );
+      }
+    }
+    for (const bet of this.casinoBets.values()) {
+      betsCount += 1;
+      if (bet.payoutGNF > 0) {
+        totalWonGNF += bet.payoutGNF;
+        if (bet.payoutGNF > bet.stakeGNF) {
+          addWinner(
+            bet.userId,
+            publicCasinoLabel(bet.game),
+            'casino',
+            bet.payoutGNF,
+            bet.createdAt,
+          );
+        }
+      }
+    }
+    for (const bet of this.aviatorBets.values()) {
+      if (bet.status === 'refunded') continue;
+      betsCount += 1;
+      if (bet.status === 'won' && bet.payoutGNF > 0) {
+        totalWonGNF += bet.payoutGNF;
+        addWinner(
+          bet.userId,
+          'Aviator',
+          'casino',
+          bet.payoutGNF,
+          bet.settledAt ?? bet.createdAt,
+        );
+      }
+    }
+    for (const tx of this.transactions.values()) {
+      if (
+        tx.kind === 'tournament_prize' &&
+        tx.status === 'completed' &&
+        tx.amountGNF > 0
+      ) {
+        totalWonGNF += tx.amountGNF;
+        addWinner(
+          tx.userId,
+          'Tournoi d’échecs',
+          'tournament',
+          tx.amountGNF,
+          tx.settledAt ?? tx.createdAt,
+        );
+      }
+    }
+
+    winners.sort((a, b) => b.at.getTime() - a.at.getTime());
+    return {
+      playersCount: this.users.size,
+      betsCount,
+      totalWonGNF,
+      activeTournaments: [...this.tournaments.values()].filter(
+        (tournament) =>
+          tournament.status === 'open' || tournament.status === 'running',
+      ).length,
+      recentWinners: winners.slice(0, limit).map((winner) => ({
+        ...winner,
+        at: winner.at.toISOString(),
+      })),
+      generatedAt: now.toISOString(),
     };
   }
 
@@ -4950,6 +5100,105 @@ class PostgresStore {
       totalVolumeGNF: casinoStakesGNF + entryFeesGNF,
       commissionGNF: casinoRevenueGNF + entryFeesGNF - prizesPaidGNF,
       operators,
+    };
+  }
+
+  /**
+   * Statistiques publiques réelles (mêmes règles que MemoryStore) : agrégats
+   * sans donner accès aux comptes, et derniers gains abrégés.
+   */
+  async getPublicStats({ recentLimit = 6 } = {}) {
+    const limit = clampLimit(recentLimit, 6, PUBLIC_WINNERS_LIMIT);
+    const summary = await this.pool.query(
+      `select
+         (select count(*) from users) as players,
+         (select count(*) from football_bets) as football_singles,
+         (select count(*) from football_combo_bets) as football_combos,
+         (select count(*) from casino_bets) as casino_bets,
+         (select count(*) from aviator_bets where status <> 'refunded') as aviator_bets,
+         (select count(*) from tournaments where status in ('open', 'running')) as active_tournaments,
+         (select coalesce(sum(payout_gnf), 0) from football_bets
+           where status in ('won', 'cashed_out') and payout_gnf > 0) as football_won,
+         (select coalesce(sum(payout_gnf), 0) from football_combo_bets
+           where status in ('won', 'cashed_out') and payout_gnf > 0) as combo_won,
+         (select coalesce(sum(payout_gnf), 0) from casino_bets) as casino_won,
+         (select coalesce(sum(payout_gnf), 0) from aviator_bets where status = 'won') as aviator_won,
+         (select coalesce(sum(amount_gnf), 0) from transactions
+           where kind = 'tournament_prize' and status = 'completed' and amount_gnf > 0) as prizes_won`,
+    );
+    const row = summary.rows[0] ?? {};
+    const totalWonGNF =
+      Number(row.football_won ?? 0) +
+      Number(row.combo_won ?? 0) +
+      Number(row.casino_won ?? 0) +
+      Number(row.aviator_won ?? 0) +
+      Number(row.prizes_won ?? 0);
+
+    const winnersResult = await this.pool.query(
+      `select * from (
+         select u.display_name, b.selection_label as label,
+                'football' as category, b.payout_gnf as amount,
+                coalesce(b.settled_at, b.created_at) as at
+           from football_bets b
+           join users u on u.id = b.user_id
+          where b.status in ('won', 'cashed_out') and b.payout_gnf > 0
+         union all
+         select u.display_name, c.selection_label as label,
+                'football' as category, c.payout_gnf as amount,
+                coalesce(c.settled_at, c.created_at) as at
+           from football_combo_bets c
+           join users u on u.id = c.user_id
+          where c.status in ('won', 'cashed_out') and c.payout_gnf > 0
+         union all
+         select u.display_name, cb.game as label,
+                'casino' as category, cb.payout_gnf as amount,
+                cb.created_at as at
+           from casino_bets cb
+           join users u on u.id = cb.user_id
+          where cb.payout_gnf > cb.stake_gnf
+         union all
+         select u.display_name, 'Aviator' as label,
+                'casino' as category, ab.payout_gnf as amount,
+                coalesce(ab.settled_at, ab.created_at) as at
+           from aviator_bets ab
+           join users u on u.id = ab.user_id
+          where ab.status = 'won' and ab.payout_gnf > 0
+         union all
+         select u.display_name, 'Tournoi d’échecs' as label,
+                'tournament' as category, t.amount_gnf as amount,
+                coalesce(t.settled_at, t.created_at) as at
+           from transactions t
+           join users u on u.id = t.user_id
+          where t.kind = 'tournament_prize'
+            and t.status = 'completed'
+            and t.amount_gnf > 0
+       ) recent
+       order by at desc
+       limit $1`,
+      [limit],
+    );
+    const recentWinners = winnersResult.rows.map((winner) => ({
+      name: publicWinnerName(winner.display_name),
+      label:
+        winner.category === 'casino'
+          ? publicCasinoLabel(winner.label)
+          : winner.label,
+      category: winner.category,
+      amountGNF: Number(winner.amount),
+      at: winner.at ? new Date(winner.at).toISOString() : null,
+    }));
+
+    return {
+      playersCount: Number(row.players ?? 0),
+      betsCount:
+        Number(row.football_singles ?? 0) +
+        Number(row.football_combos ?? 0) +
+        Number(row.casino_bets ?? 0) +
+        Number(row.aviator_bets ?? 0),
+      totalWonGNF,
+      activeTournaments: Number(row.active_tournaments ?? 0),
+      recentWinners,
+      generatedAt: new Date().toISOString(),
     };
   }
 

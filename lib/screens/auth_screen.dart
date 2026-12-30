@@ -2,11 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../api_service.dart';
+import '../models/public_stats.dart';
 import '../routes.dart';
 import '../services/firebase_auth_client.dart';
 import '../services/server_settings.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
+import '../widgets/community_proof.dart';
 import '../widgets/server_dialog.dart';
 
 enum _FirebaseMode { signIn, signUp, reset }
@@ -74,10 +76,12 @@ class _AuthScreenState extends State<AuthScreen> {
   bool _obscureConfirmation = true;
   String? _firebaseError;
   String? _firebaseMessage;
+  PublicStats? _stats;
 
   @override
   void initState() {
     super.initState();
+    _loadStats();
     if (widget.startInSignUp) _firebaseMode = _FirebaseMode.signUp;
     final override = widget.firebaseConfig;
     if (override != null) {
@@ -100,6 +104,21 @@ class _AuthScreenState extends State<AuthScreen> {
     _promoController.dispose();
     _firebaseClient?.close();
     super.dispose();
+  }
+
+  /// Charge la preuve sociale réelle sans jamais bloquer le formulaire :
+  /// en cas d'échec, aucun bandeau n'est affiché.
+  Future<void> _loadStats() async {
+    Map<String, dynamic> response;
+    try {
+      response = await ApiService.fetchPublicStats();
+    } catch (_) {
+      return;
+    }
+    if (!mounted) return;
+    final stats = PublicStats.fromResponse(response);
+    if (stats == null) return;
+    setState(() => _stats = stats);
   }
 
   Future<void> _loadConfig() async {
@@ -1125,6 +1144,10 @@ class _AuthScreenState extends State<AuthScreen> {
                           ],
                         ),
                       ),
+                      if (_stats case final stats? when stats.hasCommunity) ...[
+                        const SizedBox(height: 14),
+                        SocialProofBanner(stats: stats),
+                      ],
                       const SizedBox(height: 18),
                       TextButton.icon(
                         onPressed: () async {

@@ -6,9 +6,11 @@ import '../football/competition_identity.dart';
 import '../football/football_logic.dart';
 import '../football/football_style.dart';
 import '../models/public_app_config.dart';
+import '../models/public_stats.dart';
 import '../routes.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
+import '../widgets/community_proof.dart';
 import '../widgets/game_art.dart';
 import '../widgets/game_hero_card.dart';
 import 'legal_screen.dart';
@@ -37,6 +39,7 @@ class _DemoScreenState extends State<DemoScreen> {
   bool _loadingMatches = false;
   bool _matchesLoaded = false;
   String? _matchesError;
+  PublicStats? _stats;
 
   @override
   void initState() {
@@ -45,7 +48,7 @@ class _DemoScreenState extends State<DemoScreen> {
   }
 
   Future<void> _loadAll() async {
-    await _loadConfig();
+    await Future.wait([_loadConfig(), _loadStats()]);
     if (!mounted) return;
     if (_config.maintenanceEnabled) return;
     if (_config.isGameEnabled('football')) {
@@ -66,6 +69,14 @@ class _DemoScreenState extends State<DemoScreen> {
     setState(() {
       _config = PublicAppConfig.fromResponse(response);
       _loadingConfig = false;
+    });
+  }
+
+  Future<void> _loadStats() async {
+    final response = await ApiService.fetchPublicStats();
+    if (!mounted) return;
+    setState(() {
+      _stats = PublicStats.fromResponse(response);
     });
   }
 
@@ -261,6 +272,14 @@ class _DemoScreenState extends State<DemoScreen> {
     final footballEnabled = _config.isGameEnabled('football');
     return [
       _DemoHero(onSignUp: () => _openAuth(signUp: true)),
+      if (_stats case final stats? when stats.hasCommunity) ...[
+        const SizedBox(height: 14),
+        CommunityHighlights(stats: stats),
+        if (stats.recentWinners.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          WinnersFeedCard(stats: stats, maxWinners: 3),
+        ],
+      ],
       const SizedBox(height: 14),
       _DemoWalletCard(
         onDeposit: () => _promptAccount(
@@ -654,6 +673,8 @@ class _DemoHero extends StatelessWidget {
             icon: const Icon(Icons.person_add_alt_1_rounded, size: 17),
             label: const Text('Créer mon compte gratuitement'),
           ),
+          const SizedBox(height: 12),
+          const TrustChipsRow(),
         ],
       ),
     );

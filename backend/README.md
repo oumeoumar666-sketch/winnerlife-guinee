@@ -56,7 +56,8 @@ football et parties d'échecs arbitrées côté serveur.
   (`chess`, `roulette`, `slots`, `aviator`, `football`, `tournaments`). En
   maintenance, toutes les routes répondent `503 maintenance` sauf les routes
   publiques de configuration (`/api/auth/config`, `/api/settings/public`,
-  `/api/payments/config`, `/api/football/config`, `/api/casino/config`), la
+  `/api/stats/public`, `/api/payments/config`, `/api/football/config`,
+  `/api/casino/config`), la
   santé (`GET /api/health`) et l'administration (`/api/admin/...`). Un jeu
   désactivé refuse les prises de jeu concernées par `403 game_disabled`
   (roulette, slots, Aviator à la prise de pari uniquement, football, tournois,
@@ -398,6 +399,7 @@ Idempotence : en-tête `Idempotency-Key: <chaîne unique par action>`.
 | `GET` | `/api/health` | État du service et type de stockage. |
 | `GET` | `/api/auth/config` | Canaux de connexion disponibles (`emailLoginEnabled`, `smsLoginEnabled`, message de suspension). |
 | `GET` | `/api/settings/public` | Réglages publics de l'app joueur : `maintenanceEnabled`, `maintenanceMessage`, `announcement`, `games`, `updatedAt` (jamais l'auteur de la modification). |
+| `GET` | `/api/stats/public` | Preuve sociale réelle : `playersCount`, `betsCount`, `totalWonGNF`, `activeTournaments` et `recentWinners` (noms abrégés prénom + initiale, jamais de contact). `Cache-Control: no-store`. |
 | `POST` | `/api/auth/request-email-code` | Envoie un code à 6 chiffres par e-mail. |
 | `POST` | `/api/auth/verify-email-code` | Valide le code e-mail, renvoie `userId` + `token` + `email`. |
 | `POST` | `/api/auth/request-code` | Envoie un code SMS (suspendu par défaut, voir `SMS_LOGIN_ENABLED`). |
