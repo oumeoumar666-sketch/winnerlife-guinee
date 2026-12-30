@@ -417,7 +417,7 @@ class _RouletteScreenState extends State<RouletteScreen>
   @override
   Widget build(BuildContext context) {
     final screenWidth = MediaQuery.sizeOf(context).width;
-    final wheelSize = math.min(256.0, screenWidth - 96).clamp(150.0, 256.0);
+    final wheelSize = math.min(176.0, screenWidth - 140).clamp(132.0, 176.0);
     final result = _result;
 
     return Scaffold(
@@ -425,52 +425,152 @@ class _RouletteScreenState extends State<RouletteScreen>
       body: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 560),
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(12, 4, 12, 28),
-            children: [
-              CasinoBalanceBanner(
-                balance: _balance,
-                loading: _balanceLoading,
-                onRefresh: _loadBalance,
-              ),
-              const SizedBox(height: 12),
-              _buildWheelCard(wheelSize),
-              if (result != null) ...[
-                const SizedBox(height: 12),
-                _buildResultCard(result),
-              ],
-              const SizedBox(height: 12),
-              _RouletteTable(
-                bets: _bets,
-                topChips: _topChips,
-                enabled: !_spinning,
-                winningNumber: _winningNumber,
-                winningSpots: _winningSpots,
-                onPlace: _placeBet,
-                onRemove: _removeBet,
-              ),
-              const SizedBox(height: 12),
-              _buildBetControls(),
-              const SizedBox(height: 12),
-              _buildSpinButton(),
-              const SizedBox(height: 12),
-              const Text(
-                'Roulette européenne • un seul zéro (vert)\n'
-                'Numéro plein ×36 • Douzaine ou colonne ×3 • Rouge, Noir, Pair, '
-                'Impair, 1-18, 19-36 ×2\n'
-                'Le 0 fait perdre les paris extérieurs. Tirage effectué par le '
-                'serveur.\nJouez avec modération. Interdit aux moins de 18 ans.',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 11,
-                  height: 1.45,
-                  color: AppColors.muted,
+          child: SizedBox(
+            width: double.infinity,
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+                  child: CasinoBalanceBanner(
+                    balance: _balance,
+                    loading: _balanceLoading,
+                    onRefresh: _loadBalance,
+                    compact: true,
+                  ),
                 ),
-              ),
-            ],
+                const SizedBox(height: 8),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: _buildWheelCard(wheelSize),
+                ),
+                const SizedBox(height: 8),
+                Expanded(
+                  child: ListView(
+                    key: const Key('roulette-table-area'),
+                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                    children: [
+                      if (result != null) ...[
+                        _buildResultCard(result),
+                        const SizedBox(height: 10),
+                      ],
+                      _RouletteTable(
+                        key: const Key('roulette-table'),
+                        bets: _bets,
+                        topChips: _topChips,
+                        enabled: !_spinning,
+                        winningNumber: _winningNumber,
+                        winningSpots: _winningSpots,
+                        onPlace: _placeBet,
+                        onRemove: _removeBet,
+                      ),
+                      const SizedBox(height: 10),
+                      const Text(
+                        'Roulette européenne • un seul zéro (vert)\n'
+                        'Numéro plein ×36 • Douzaine ou colonne ×3 • Rouge, Noir, '
+                        'Pair, Impair, 1-18, 19-36 ×2\n'
+                        'Le 0 fait perdre les paris extérieurs. Tirage effectué '
+                        'par le serveur.\nJouez avec modération. Interdit aux '
+                        'moins de 18 ans.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 11,
+                          height: 1.45,
+                          color: AppColors.muted,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                _buildDock(),
+              ],
+            ),
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildDock() {
+    final total = _totalBet;
+    return CasinoDock(
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Jeton sélectionné : ${formatGnf(_chip)}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 11.5,
+                  color: AppColors.muted,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            TextButton.icon(
+              key: const Key('roulette-clear'),
+              onPressed: (!_spinning && _bets.isNotEmpty) ? _clearBets : null,
+              icon: const Icon(Icons.delete_sweep_outlined, size: 17),
+              label: const Text('Effacer'),
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                minimumSize: const Size(0, 30),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                textStyle: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ],
+        ),
+        Row(
+          children: [
+            for (final value in _rouletteChips)
+              Expanded(
+                child: Center(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: _ChipButton(
+                      value: value,
+                      selected: _chip == value,
+                      enabled: !_spinning,
+                      onTap: () => setState(() => _chip = value),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  'Mise totale du tour',
+                  style: TextStyle(fontSize: 10, color: AppColors.muted),
+                ),
+                Text(
+                  formatGnf(total),
+                  key: const Key('roulette-total-bet'),
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w900,
+                    color: AppColors.gold,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(width: 10),
+            Expanded(child: _buildSpinButton()),
+          ],
+        ),
+      ],
     );
   }
 
@@ -478,9 +578,10 @@ class _RouletteScreenState extends State<RouletteScreen>
     final number = _winningNumber;
     final badgeSize = wheelSize * 0.32;
     return Container(
-      padding: const EdgeInsets.fromLTRB(12, 16, 12, 10),
+      key: const Key('roulette-wheel'),
+      padding: const EdgeInsets.fromLTRB(10, 10, 10, 6),
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(22),
+        borderRadius: BorderRadius.circular(20),
         gradient: const RadialGradient(
           center: Alignment(0, -0.35),
           radius: 1.15,
@@ -491,16 +592,16 @@ class _RouletteScreenState extends State<RouletteScreen>
         boxShadow: const [
           BoxShadow(
             color: Color(0x66000000),
-            blurRadius: 18,
-            offset: Offset(0, 8),
+            blurRadius: 14,
+            offset: Offset(0, 6),
           ),
         ],
       ),
       child: Column(
         children: [
           SizedBox(
-            width: wheelSize + 12,
-            height: wheelSize + 12,
+            width: wheelSize + 10,
+            height: wheelSize + 10,
             child: Stack(
               alignment: Alignment.center,
               children: [
@@ -521,7 +622,7 @@ class _RouletteScreenState extends State<RouletteScreen>
                 Positioned(
                   top: 0,
                   child: CustomPaint(
-                    size: const Size(22, 26),
+                    size: const Size(18, 22),
                     painter: _PointerPainter(),
                   ),
                 ),
@@ -534,7 +635,7 @@ class _RouletteScreenState extends State<RouletteScreen>
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
                       color: _rouletteNumberColor(number),
-                      border: Border.all(color: AppColors.gold, width: 2.5),
+                      border: Border.all(color: AppColors.gold, width: 2.2),
                       boxShadow: const [
                         BoxShadow(
                           color: Colors.black54,
@@ -551,7 +652,7 @@ class _RouletteScreenState extends State<RouletteScreen>
                           '$number',
                           style: const TextStyle(
                             color: Colors.white,
-                            fontSize: 24,
+                            fontSize: 22,
                             fontWeight: FontWeight.w900,
                             height: 1.0,
                           ),
@@ -562,7 +663,7 @@ class _RouletteScreenState extends State<RouletteScreen>
               ],
             ),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 4),
           _buildHistoryStrip(),
         ],
       ),
@@ -661,96 +762,6 @@ class _RouletteScreenState extends State<RouletteScreen>
     return '$prefix : ${parts.join(' · ')} • Numéro $number ($color)';
   }
 
-  Widget _buildBetControls() {
-    final total = _totalBet;
-    return Container(
-      padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
-      decoration: BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: AppColors.border),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Text(
-                'Vos jetons',
-                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'Jeton sélectionné : ${formatGnf(_chip)}',
-                  textAlign: TextAlign.end,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 11, color: AppColors.muted),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              for (final value in _rouletteChips)
-                Expanded(
-                  child: Center(
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: _ChipButton(
-                        value: value,
-                        selected: _chip == value,
-                        enabled: !_spinning,
-                        onTap: () => setState(() => _chip = value),
-                      ),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Mise totale du tour',
-                      style: TextStyle(fontSize: 11, color: AppColors.muted),
-                    ),
-                    Text(
-                      formatGnf(total),
-                      key: const Key('roulette-total-bet'),
-                      style: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w900,
-                        color: AppColors.gold,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              TextButton.icon(
-                key: const Key('roulette-clear'),
-                onPressed: (!_spinning && _bets.isNotEmpty) ? _clearBets : null,
-                icon: const Icon(Icons.delete_sweep_outlined, size: 18),
-                label: const Text('Effacer'),
-              ),
-            ],
-          ),
-          const Text(
-            'Touchez une case pour poser un jeton (appui long pour retirer la '
-            'case). Tous les paris du tour sont réglés sur le même tirage.',
-            style: TextStyle(fontSize: 10.5, color: AppColors.muted),
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _buildSpinButton() {
     return SizedBox(
       height: 52,
@@ -794,6 +805,7 @@ class _RouletteScreenState extends State<RouletteScreen>
 
 class _RouletteTable extends StatelessWidget {
   const _RouletteTable({
+    super.key,
     required this.bets,
     required this.topChips,
     required this.enabled,

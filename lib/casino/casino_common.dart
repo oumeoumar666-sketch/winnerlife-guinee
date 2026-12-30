@@ -152,18 +152,26 @@ class CasinoBalanceBanner extends StatelessWidget {
     required this.balance,
     required this.loading,
     this.onRefresh,
+    this.compact = false,
   });
 
   final int? balance;
   final bool loading;
   final VoidCallback? onRefresh;
 
+  /// Version basse pour les écrans de jeu : le solde reste visible en haut
+  /// sans manger la place de l'animation et du bouton d'action.
+  final bool compact;
+
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      padding: EdgeInsets.symmetric(
+        horizontal: compact ? 12 : 16,
+        vertical: compact ? 7 : 12,
+      ),
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(compact ? 12 : 16),
         gradient: const LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
@@ -172,22 +180,25 @@ class CasinoBalanceBanner extends StatelessWidget {
       ),
       child: Row(
         children: [
-          const Icon(
+          Icon(
             Icons.account_balance_wallet,
             color: Colors.white70,
-            size: 20,
+            size: compact ? 17 : 20,
           ),
-          const SizedBox(width: 8),
-          const Text(
+          SizedBox(width: compact ? 6 : 8),
+          Text(
             'Solde',
-            style: TextStyle(color: Colors.white70, fontSize: 13),
+            style: TextStyle(
+              color: Colors.white70,
+              fontSize: compact ? 11.5 : 13,
+            ),
           ),
-          const SizedBox(width: 10),
+          SizedBox(width: compact ? 7 : 10),
           if (loading && balance == null)
-            const SizedBox(
-              width: 18,
-              height: 18,
-              child: CircularProgressIndicator(
+            SizedBox(
+              width: compact ? 15 : 18,
+              height: compact ? 15 : 18,
+              child: const CircularProgressIndicator(
                 strokeWidth: 2,
                 color: Colors.white,
               ),
@@ -195,9 +206,9 @@ class CasinoBalanceBanner extends StatelessWidget {
           else
             Text(
               formatGnf(balance),
-              style: const TextStyle(
+              style: TextStyle(
                 color: Colors.white,
-                fontSize: 18,
+                fontSize: compact ? 15.5 : 18,
                 fontWeight: FontWeight.bold,
               ),
             ),
@@ -207,9 +218,239 @@ class CasinoBalanceBanner extends StatelessWidget {
               onPressed: onRefresh,
               tooltip: 'Rafraîchir le solde',
               visualDensity: VisualDensity.compact,
-              icon: const Icon(Icons.refresh, color: Colors.white70, size: 20),
+              padding: compact ? EdgeInsets.zero : null,
+              constraints: compact
+                  ? const BoxConstraints.tightFor(width: 30, height: 30)
+                  : null,
+              icon: Icon(
+                Icons.refresh,
+                color: Colors.white70,
+                size: compact ? 17 : 20,
+              ),
             ),
         ],
+      ),
+    );
+  }
+}
+
+/// Barre de mises rapides affichée dans le dock bas des écrans de casino.
+///
+/// Toutes les valeurs sont défilables horizontalement : sur téléphone, le
+/// joueur garde le contrôle de sa mise sans quitter l'animation des yeux.
+class CasinoQuickStakeBar extends StatelessWidget {
+  const CasinoQuickStakeBar({
+    super.key,
+    required this.amount,
+    required this.onSelected,
+    this.enabled = true,
+    this.maxAmount,
+    this.keyPrefix = 'casino',
+  });
+
+  final int amount;
+  final ValueChanged<int> onSelected;
+  final bool enabled;
+  final int? maxAmount;
+  final String keyPrefix;
+
+  @override
+  Widget build(BuildContext context) {
+    final rawMax = maxAmount;
+    final maxAll = rawMax == null
+        ? null
+        : (rawMax > casinoMaxBetGNF ? casinoMaxBetGNF : rawMax);
+    final showMax =
+        maxAll != null &&
+        maxAll >= casinoMinBetGNF &&
+        !casinoBetPresets.contains(maxAll);
+    return SizedBox(
+      height: 34,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        children: [
+          for (final value in casinoBetPresets) ...[
+            _QuickStakeChip(
+              key: Key('$keyPrefix-quick-$value'),
+              label: formatAmount(value),
+              selected: amount == value,
+              enabled: enabled,
+              onTap: () => onSelected(value),
+            ),
+            const SizedBox(width: 6),
+          ],
+          if (showMax)
+            _QuickStakeChip(
+              key: Key('$keyPrefix-quick-max'),
+              label: 'Max ${formatAmount(maxAll)}',
+              selected: amount == maxAll,
+              enabled: enabled,
+              onTap: () => onSelected(maxAll),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _QuickStakeChip extends StatelessWidget {
+  const _QuickStakeChip({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.enabled,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final bool enabled;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: enabled ? onTap : null,
+        borderRadius: BorderRadius.circular(20),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 150),
+          alignment: Alignment.center,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          decoration: BoxDecoration(
+            color: selected
+                ? AppColors.gold.withValues(alpha: 0.18)
+                : AppColors.surfaceHigh,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color: selected ? AppColors.gold : AppColors.border,
+              width: selected ? 1.4 : 1,
+            ),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: enabled
+                  ? (selected ? AppColors.cream : AppColors.cream.withValues(alpha: 0.86))
+                  : AppColors.muted,
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Bouton compact qui résume la mise courante et ouvre ses réglages.
+class CasinoAmountButton extends StatelessWidget {
+  const CasinoAmountButton({
+    super.key,
+    required this.label,
+    this.title = 'Mise',
+    this.onTap,
+    this.icon = Icons.tune_rounded,
+    this.height = 50,
+  });
+
+  final String label;
+  final String title;
+  final VoidCallback? onTap;
+  final IconData icon;
+  final double height;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: height,
+      child: Material(
+        color: AppColors.surfaceHigh,
+        borderRadius: BorderRadius.circular(14),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(14),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: AppColors.border),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  icon,
+                  size: 16,
+                  color: onTap == null ? AppColors.muted : AppColors.gold,
+                ),
+                const SizedBox(width: 6),
+                Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      title.toUpperCase(),
+                      style: const TextStyle(
+                        fontSize: 8.5,
+                        letterSpacing: 0.8,
+                        color: AppColors.muted,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    Text(
+                      label,
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w800,
+                        color: AppColors.cream,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Dock d'action fixe en bas des écrans de casino : l'animation et le bouton
+/// principal restent ainsi visibles sans défilement sur téléphone.
+class CasinoDock extends StatelessWidget {
+  const CasinoDock({super.key, required this.children, this.padding});
+
+  final List<Widget> children;
+  final EdgeInsetsGeometry? padding;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: const BoxDecoration(
+        color: AppColors.surface,
+        border: Border(top: BorderSide(color: AppColors.border)),
+        boxShadow: [
+          BoxShadow(
+            color: Color(0x66000000),
+            blurRadius: 18,
+            offset: Offset(0, -6),
+          ),
+        ],
+      ),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: padding ?? const EdgeInsets.fromLTRB(12, 8, 12, 8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: children,
+          ),
+        ),
       ),
     );
   }

@@ -8,6 +8,7 @@ import '../api_service.dart';
 import '../socket_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
+import 'aviator_flight_painter.dart';
 import 'aviator_logic.dart';
 import 'casino_common.dart';
 
@@ -559,103 +560,113 @@ class _AviatorScreenState extends State<AviatorScreen>
           ),
         ],
       ),
-      body: RefreshIndicator(
-        onRefresh: () => _refresh(),
-        color: AppColors.gold,
-        backgroundColor: AppColors.surface,
-        child: ListView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.fromLTRB(18, 4, 18, 32),
-          children: [
-            CasinoBalanceBanner(
-              balance: _balance,
-              loading: _loading && _balance == null,
+      body: Column(
+        children: [
+          Expanded(
+            child: RefreshIndicator(
               onRefresh: () => _refresh(),
-            ),
-            const SizedBox(height: 16),
-            AnimatedBuilder(
-              animation: _crashController,
-              builder: (context, _) {
-                final t = _crashController.value;
-                final shaking = t > 0 && t < 1;
-                final shake = shaking
-                    ? math.sin(t * math.pi * 8) * (1 - t) * 7
-                    : 0.0;
-                return Transform.translate(
-                  offset: Offset(shake, 0),
-                  child: _FlightCard(
-                    phase: _phase,
-                    multiplierLabel: _multiplierLabel,
-                    progress: _progress,
-                    countdownMs: _countdownMs,
-                    waitingMs: waitingMs,
-                    crashed: _phase == 'crashed',
-                    roundId: _roundId,
-                    hasBet: _myBet != null,
-                    potentialPayout: _betPending ? _potentialPayout : null,
-                    stake: _betStake,
-                    crashFlash: t > 0 && t < 1 ? 1 - t : 0,
+              color: AppColors.gold,
+              backgroundColor: AppColors.surface,
+              child: ListView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: const EdgeInsets.fromLTRB(16, 2, 16, 18),
+                children: [
+                  CasinoBalanceBanner(
+                    balance: _balance,
+                    loading: _loading && _balance == null,
+                    onRefresh: () => _refresh(),
+                    compact: true,
                   ),
-                );
-              },
-            ),
-            if (_error != null) ...[
-              const SizedBox(height: 12),
-              _ErrorBanner(message: _error!),
-            ],
-            const SizedBox(height: 14),
-            if (_result != null) ...[
-              CasinoResultCard(
-                won: _result!['won'] == true,
-                title: '${_result!['title']}',
-                message: '${_result!['message']}',
-                payoutGNF: (_result!['payoutGNF'] as num?)?.toInt() ?? 0,
-                netGNF: (_result!['netGNF'] as num?)?.toInt() ?? 0,
-                newBalanceGNF: _balance,
-                accent: AppColors.gold,
+                  const SizedBox(height: 10),
+                  _buildFlightCard(waitingMs),
+                  if (_error != null) ...[
+                    const SizedBox(height: 10),
+                    _ErrorBanner(message: _error!),
+                  ],
+                  if (_result != null) ...[
+                    const SizedBox(height: 10),
+                    CasinoResultCard(
+                      won: _result!['won'] == true,
+                      title: '${_result!['title']}',
+                      message: '${_result!['message']}',
+                      payoutGNF: (_result!['payoutGNF'] as num?)?.toInt() ?? 0,
+                      netGNF: (_result!['netGNF'] as num?)?.toInt() ?? 0,
+                      newBalanceGNF: _balance,
+                      accent: AppColors.gold,
+                    ),
+                  ],
+                  if (!_sessionStats.isEmpty) ...[
+                    const SizedBox(height: 14),
+                    _sessionStatsCard(),
+                  ],
+                  const SizedBox(height: 14),
+                  _betsSection(bets),
+                  const SizedBox(height: 14),
+                  _historySection(history),
+                  const SizedBox(height: 14),
+                  _fairnessCard(seedHash: seedHash, seed: seed),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'La mise est débitée à la prise du pari. Un encaissement '
+                    'automatique à une cible atteinte avant le crash est crédité à '
+                    'cette cible ; sinon, encaissez avant le crash. Après le crash, '
+                    'la mise est perdue. Le point de crash est calculé côté serveur.',
+                    style: TextStyle(
+                      color: AppColors.muted,
+                      fontSize: 11,
+                      height: 1.45,
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(height: 14),
-            ],
-            _betPanel(),
-            if (!_sessionStats.isEmpty) ...[
-              const SizedBox(height: 14),
-              _sessionStatsCard(),
-            ],
-            const SizedBox(height: 18),
-            _betsSection(bets),
-            const SizedBox(height: 18),
-            _historySection(history),
-            const SizedBox(height: 18),
-            _fairnessCard(seedHash: seedHash, seed: seed),
-            const SizedBox(height: 14),
-            const Text(
-              'La mise est débitée à la prise du pari. Un encaissement '
-              'automatique à une cible atteinte avant le crash est crédité à '
-              'cette cible ; sinon, encaissez avant le crash. Après le crash, '
-              'la mise est perdue. Le point de crash est calculé côté serveur.',
-              style: TextStyle(
-                color: AppColors.muted,
-                fontSize: 11,
-                height: 1.45,
-              ),
             ),
-          ],
-        ),
+          ),
+          _actionDock(),
+        ],
       ),
     );
   }
 
-  Widget _betPanel() {
+  Widget _buildFlightCard(int waitingMs) {
+    return AnimatedBuilder(
+      animation: _crashController,
+      builder: (context, _) {
+        final t = _crashController.value;
+        final shaking = t > 0 && t < 1;
+        final shake = shaking ? math.sin(t * math.pi * 8) * (1 - t) * 7 : 0.0;
+        return Transform.translate(
+          offset: Offset(shake, 0),
+          child: _FlightCard(
+            key: const Key('aviator-flight-card'),
+            phase: _phase,
+            multiplierLabel: _multiplierLabel,
+            progress: _progress,
+            countdownMs: _countdownMs,
+            waitingMs: waitingMs,
+            crashed: _phase == 'crashed',
+            roundId: _roundId,
+            hasBet: _myBet != null,
+            potentialPayout: _betPending ? _potentialPayout : null,
+            stake: _betStake,
+            crashFlash: t > 0 && t < 1 ? 1 - t : 0,
+            animationMs: DateTime.now().millisecondsSinceEpoch,
+          ),
+        );
+      },
+    );
+  }
+
+  ({String label, VoidCallback? action, Color background, Color foreground})
+  _primaryAction() {
     final waiting = _phase == 'waiting';
     final flying = _phase == 'flying';
     final myBet = _myBet;
     final pending = _betPending;
-    final canConfigure = !_placing && !_loading;
 
-    String label;
+    var label = '';
     VoidCallback? action;
-    Color actionColor = AppColors.gold;
-    Color actionText = const Color(0xFF21180A);
+    var background = AppColors.gold;
+    var foreground = const Color(0xFF21180A);
 
     if (_loading) {
       label = 'Connexion au serveur…';
@@ -680,8 +691,8 @@ class _AviatorScreenState extends State<AviatorScreen>
           ? 'Encaissement…'
           : 'Encaisser · ${formatGnf(_potentialPayout)}';
       action = _cashingOut ? null : _cashOut;
-      actionColor = AppColors.green;
-      actionText = const Color(0xFF06130D);
+      background = AppColors.green;
+      foreground = const Color(0xFF06130D);
     } else if (flying && myBet != null) {
       label = 'Gain encaissé — attendez le crash';
     } else if (flying) {
@@ -689,179 +700,332 @@ class _AviatorScreenState extends State<AviatorScreen>
     } else {
       label = 'Manche terminée — préparation du prochain vol';
     }
+    return (
+      label: label,
+      action: action,
+      background: background,
+      foreground: foreground,
+    );
+  }
 
-    return Container(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
-      decoration: BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: AppColors.border),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          CasinoBetPicker(
-            enabled: canConfigure,
-            initialAmount: _amount,
-            maxAmount: _balance,
-            onAmountChanged: (value) => setState(() => _amount = value),
-          ),
-          if (_balance != null && _amount > _balance!) ...[
-            const SizedBox(height: 6),
-            Text(
-              'Solde insuffisant : ${formatGnf(_balance)} disponibles.',
-              style: const TextStyle(color: AppColors.red, fontSize: 11.5),
+  Widget _actionDock() {
+    final primary = _primaryAction();
+    final canConfigure = !_placing && !_loading;
+    return CasinoDock(
+      children: [
+        CasinoQuickStakeBar(
+          amount: _amount,
+          enabled: canConfigure,
+          maxAmount: _balance,
+          keyPrefix: 'aviator',
+          onSelected: (value) {
+            setState(() => _amount = value);
+            HapticFeedback.selectionClick();
+          },
+        ),
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            CasinoAmountButton(
+              key: const Key('aviator-amount-button'),
+              label: formatGnf(_amount),
+              onTap: canConfigure ? _openBetSettings : null,
             ),
-          ],
-          const SizedBox(height: 6),
-          SwitchListTile.adaptive(
-            contentPadding: EdgeInsets.zero,
-            dense: true,
-            value: _autoEnabled,
-            onChanged: canConfigure
-                ? (value) {
-                    setState(() => _autoEnabled = value);
-                    HapticFeedback.selectionClick();
-                  }
-                : null,
-            activeTrackColor: AppColors.gold,
-            title: const Text(
-              'Encaissement automatique',
-              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
-            ),
-            subtitle: Text(
-              _autoEnabled
-                  ? _autoTargetCents != null
-                        ? 'Le serveur encaisse à ${aviatorFormatMultiplier(_autoTargetCents! / 100)}'
-                        : 'Choisissez une cible entre 1,01× et 10 000×'
-                  : 'Vous encaisserez vous-même pendant le vol',
-              style: const TextStyle(fontSize: 11, color: AppColors.muted),
-            ),
-          ),
-          if (_autoEnabled) ...[
-            const SizedBox(height: 2),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final target in const [1.5, 2.0, 3.0, 5.0, 10.0])
-                  ChoiceChip(
-                    label: Text(aviatorFormatMultiplier(target)),
-                    selected: _autoTargetCents == (target * 100).round(),
-                    onSelected: canConfigure
-                        ? (_) => _selectAutoPreset(target)
-                        : null,
-                    labelStyle: const TextStyle(fontSize: 12),
-                    visualDensity: VisualDensity.compact,
+            const SizedBox(width: 8),
+            Expanded(
+              child: SizedBox(
+                height: 50,
+                child: FilledButton(
+                  key: const Key('aviator-takeoff'),
+                  onPressed: primary.action,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: primary.background,
+                    foregroundColor: primary.foreground,
+                    disabledBackgroundColor: AppColors.surfaceHigh,
+                    disabledForegroundColor: AppColors.muted,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    textStyle: const TextStyle(
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: 0.2,
+                    ),
                   ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _autoController,
-              enabled: canConfigure,
-              keyboardType: const TextInputType.numberWithOptions(
-                decimal: true,
-              ),
-              inputFormatters: [
-                FilteringTextInputFormatter.allow(RegExp(r'[0-9., ]')),
-              ],
-              onChanged: _onAutoTargetChanged,
-              decoration: InputDecoration(
-                labelText: 'Cible personnalisée (1,01× à 10 000×)',
-                suffixText: '×',
-                errorText: _autoTargetCents == null
-                    ? 'Entrez un multiplicateur entre 1,01 et 10 000.'
-                    : null,
-                isDense: true,
-                border: const OutlineInputBorder(),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(primary.label),
+                  ),
+                ),
               ),
             ),
-            if (_autoTargetCents != null) ...[
-              const SizedBox(height: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 9,
-                ),
-                decoration: BoxDecoration(
-                  color: AppColors.surfaceHigh,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        'Gain potentiel à '
-                        '${aviatorFormatMultiplier(aviatorAutoTarget(_autoTargetCents!))}',
-                        style: const TextStyle(
-                          color: AppColors.muted,
-                          fontSize: 11.5,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      formatGnf(
-                        aviatorPotentialPayout(
-                          stakeGNF: _amount,
-                          multiplier: aviatorAutoTarget(_autoTargetCents!),
-                        ),
-                      ),
-                      style: const TextStyle(
-                        color: AppColors.green,
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
           ],
-          const SizedBox(height: 8),
-          SwitchListTile.adaptive(
-            contentPadding: EdgeInsets.zero,
-            dense: true,
-            value: _autoBetEnabled,
-            onChanged: canConfigure ? _onAutoBetChanged : null,
-            activeTrackColor: AppColors.green,
-            title: const Text(
-              'Mise automatique à chaque manche',
-              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
-            ),
-            subtitle: Text(
-              _autoBetEnabled
-                  ? 'Chaque nouvelle manche mise ${formatGnf(_amount)} dès son ouverture.'
-                  : 'Activez pour miser automatiquement à chaque manche.',
-              style: const TextStyle(fontSize: 11, color: AppColors.muted),
-            ),
-          ),
-          const SizedBox(height: 12),
-          SizedBox(
-            width: double.infinity,
-            height: 54,
-            child: FilledButton(
-              onPressed: action,
-              style: FilledButton.styleFrom(
-                backgroundColor: actionColor,
-                foregroundColor: actionText,
-                disabledBackgroundColor: AppColors.surfaceHigh,
-                disabledForegroundColor: AppColors.muted,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                textStyle: const TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w900,
-                  letterSpacing: 0.2,
+        ),
+      ],
+    );
+  }
+
+  Future<void> _openBetSettings() async {
+    if (_placing || _loading) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetContext) {
+        return StatefulBuilder(
+          builder: (context, setSheetState) {
+            final canConfigure = !_placing && !_loading;
+            void refresh(VoidCallback update) {
+              if (mounted) setState(update);
+              setSheetState(() {});
+            }
+
+            return Padding(
+              padding: EdgeInsets.only(
+                bottom: MediaQuery.viewInsetsOf(context).bottom,
+              ),
+              child: SafeArea(
+                top: false,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: MediaQuery.sizeOf(context).height * 0.88,
+                  ),
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(16, 10, 16, 16),
+                    child: Column(
+                      key: const Key('aviator-settings-sheet'),
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Center(
+                          child: Container(
+                            width: 40,
+                            height: 4,
+                            decoration: BoxDecoration(
+                              color: Colors.white24,
+                              borderRadius: BorderRadius.circular(2),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            const Expanded(
+                              child: Text(
+                                'Réglages du vol',
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                            IconButton(
+                              onPressed: () => Navigator.of(context).pop(),
+                              tooltip: 'Fermer',
+                              icon: const Icon(Icons.close_rounded),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 2),
+                        CasinoBetPicker(
+                          enabled: canConfigure,
+                          initialAmount: _amount,
+                          maxAmount: _balance,
+                          onAmountChanged: (value) =>
+                              refresh(() => _amount = value),
+                        ),
+                        if (_balance != null && _amount > _balance!) ...[
+                          const SizedBox(height: 6),
+                          Text(
+                            'Solde insuffisant : ${formatGnf(_balance)} disponibles.',
+                            style: const TextStyle(
+                              color: AppColors.red,
+                              fontSize: 11.5,
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 6),
+                        SwitchListTile.adaptive(
+                          contentPadding: EdgeInsets.zero,
+                          dense: true,
+                          value: _autoEnabled,
+                          onChanged: canConfigure
+                              ? (value) {
+                                  refresh(() => _autoEnabled = value);
+                                  HapticFeedback.selectionClick();
+                                }
+                              : null,
+                          activeTrackColor: AppColors.gold,
+                          title: const Text(
+                            'Encaissement automatique',
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          subtitle: Text(
+                            _autoEnabled
+                                ? _autoTargetCents != null
+                                      ? 'Le serveur encaisse à ${aviatorFormatMultiplier(_autoTargetCents! / 100)}'
+                                      : 'Choisissez une cible entre 1,01× et 10 000×'
+                                : 'Vous encaisserez vous-même pendant le vol',
+                            style: const TextStyle(
+                              fontSize: 11,
+                              color: AppColors.muted,
+                            ),
+                          ),
+                        ),
+                        if (_autoEnabled) ...[
+                          const SizedBox(height: 2),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              for (final target in const [
+                                1.5,
+                                2.0,
+                                3.0,
+                                5.0,
+                                10.0,
+                              ])
+                                ChoiceChip(
+                                  label: Text(aviatorFormatMultiplier(target)),
+                                  selected:
+                                      _autoTargetCents ==
+                                      (target * 100).round(),
+                                  onSelected: canConfigure
+                                      ? (_) {
+                                          _selectAutoPreset(target);
+                                          setSheetState(() {});
+                                        }
+                                      : null,
+                                  labelStyle: const TextStyle(fontSize: 12),
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          TextField(
+                            controller: _autoController,
+                            enabled: canConfigure,
+                            keyboardType: const TextInputType.numberWithOptions(
+                              decimal: true,
+                            ),
+                            inputFormatters: [
+                              FilteringTextInputFormatter.allow(
+                                RegExp(r'[0-9., ]'),
+                              ),
+                            ],
+                            onChanged: (text) {
+                              _onAutoTargetChanged(text);
+                              setSheetState(() {});
+                            },
+                            decoration: InputDecoration(
+                              labelText:
+                                  'Cible personnalisée (1,01× à 10 000×)',
+                              suffixText: '×',
+                              errorText: _autoTargetCents == null
+                                  ? 'Entrez un multiplicateur entre 1,01 et 10 000.'
+                                  : null,
+                              isDense: true,
+                              border: const OutlineInputBorder(),
+                            ),
+                          ),
+                          if (_autoTargetCents != null) ...[
+                            const SizedBox(height: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 9,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AppColors.surfaceHigh,
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      'Gain potentiel à '
+                                      '${aviatorFormatMultiplier(aviatorAutoTarget(_autoTargetCents!))}',
+                                      style: const TextStyle(
+                                        color: AppColors.muted,
+                                        fontSize: 11.5,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    formatGnf(
+                                      aviatorPotentialPayout(
+                                        stakeGNF: _amount,
+                                        multiplier: aviatorAutoTarget(
+                                          _autoTargetCents!,
+                                        ),
+                                      ),
+                                    ),
+                                    style: const TextStyle(
+                                      color: AppColors.green,
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ],
+                        const SizedBox(height: 8),
+                        SwitchListTile.adaptive(
+                          contentPadding: EdgeInsets.zero,
+                          dense: true,
+                          value: _autoBetEnabled,
+                          onChanged: canConfigure
+                              ? (value) {
+                                  _onAutoBetChanged(value);
+                                  setSheetState(() {});
+                                }
+                              : null,
+                          activeTrackColor: AppColors.green,
+                          title: const Text(
+                            'Mise automatique à chaque manche',
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          subtitle: Text(
+                            _autoBetEnabled
+                                ? 'Chaque nouvelle manche mise ${formatGnf(_amount)} dès son ouverture.'
+                                : 'Activez pour miser automatiquement à chaque manche.',
+                            style: const TextStyle(
+                              fontSize: 11,
+                              color: AppColors.muted,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        SizedBox(
+                          width: double.infinity,
+                          height: 48,
+                          child: FilledButton(
+                            key: const Key('aviator-settings-done'),
+                            onPressed: () => Navigator.of(context).pop(),
+                            child: const Text('Terminé'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ),
-              child: Text(label),
-            ),
-          ),
-        ],
-      ),
+            );
+          },
+        );
+      },
     );
   }
 
@@ -1243,6 +1407,7 @@ class _ConnectionBadge extends StatelessWidget {
 
 class _FlightCard extends StatelessWidget {
   const _FlightCard({
+    super.key,
     required this.phase,
     required this.multiplierLabel,
     required this.progress,
@@ -1254,6 +1419,7 @@ class _FlightCard extends StatelessWidget {
     required this.potentialPayout,
     required this.stake,
     required this.crashFlash,
+    required this.animationMs,
   });
 
   final String phase;
@@ -1267,6 +1433,7 @@ class _FlightCard extends StatelessWidget {
   final int? potentialPayout;
   final int? stake;
   final double crashFlash;
+  final int animationMs;
 
   @override
   Widget build(BuildContext context) {
@@ -1285,7 +1452,7 @@ class _FlightCard extends StatelessWidget {
     final flash = crashFlash.clamp(0.0, 1.0);
 
     return Container(
-      height: 330,
+      height: 300,
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(26),
         border: Border.all(color: color.withValues(alpha: 0.24 + 0.5 * flash)),
@@ -1306,12 +1473,15 @@ class _FlightCard extends StatelessWidget {
       child: Stack(
         children: [
           Positioned.fill(
-            child: CustomPaint(
-              painter: _AviatorSkyPainter(
-                progress: progress,
-                crashed: crashed,
-                color: color,
-                active: flying,
+            child: RepaintBoundary(
+              child: CustomPaint(
+                painter: AviatorFlightPainter(
+                  progress: progress,
+                  crashed: crashed,
+                  color: color,
+                  active: flying,
+                  animationMs: animationMs,
+                ),
               ),
             ),
           ),
@@ -1781,171 +1951,3 @@ class _ErrorBanner extends StatelessWidget {
 
 // ---------------------------------------------------------------------------
 // Décor : ciel étoilé, trajectoire et avion
-// ---------------------------------------------------------------------------
-
-class _AviatorSkyPainter extends CustomPainter {
-  _AviatorSkyPainter({
-    required this.progress,
-    required this.crashed,
-    required this.color,
-    required this.active,
-  });
-
-  final double progress;
-  final bool crashed;
-  final Color color;
-  final bool active;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    _paintStars(canvas, size);
-    _paintHorizon(canvas, size);
-
-    final start = Offset(size.width * 0.08, size.height * 0.88);
-    final end = Offset(
-      size.width * (0.12 + 0.76 * progress),
-      size.height * (0.84 - 0.62 * progress),
-    );
-    final control = Offset(
-      size.width * (0.32 + 0.20 * progress),
-      size.height * 0.84,
-    );
-
-    final path = Path()
-      ..moveTo(start.dx, start.dy)
-      ..quadraticBezierTo(control.dx, control.dy, end.dx, end.dy);
-
-    if (progress > 0.01) {
-      final fill = Path.from(path)
-        ..lineTo(end.dx, size.height * 0.90)
-        ..lineTo(start.dx, size.height * 0.90)
-        ..close();
-      final shader = LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: [
-          color.withValues(alpha: crashed ? 0.22 : 0.16),
-          color.withValues(alpha: 0),
-        ],
-      ).createShader(Rect.fromLTWH(0, 0, size.width, size.height));
-      canvas.drawPath(fill, Paint()..shader = shader);
-    }
-
-    // Halo puis trait net : la trajectoire reste lisible sur fond sombre.
-    canvas.drawPath(
-      path,
-      Paint()
-        ..color = color.withValues(alpha: 0.30)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 10
-        ..strokeCap = StrokeCap.round
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 9),
-    );
-    canvas.drawPath(
-      path,
-      Paint()
-        ..color = color
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.4
-        ..strokeCap = StrokeCap.round,
-    );
-
-    // Petites étincelles derrière l'appareil.
-    if (active && progress > 0.04) {
-      final sparkle = Paint()..color = color.withValues(alpha: 0.7);
-      for (var i = 1; i <= 5; i++) {
-        final t = math.max(0.0, 1 - i * 0.11);
-        final point = _quadraticPoint(start, control, end, t);
-        canvas.drawCircle(point, 1.6 - i * 0.2, sparkle);
-      }
-    }
-
-    _paintPlane(canvas, end, control, color);
-  }
-
-  Offset _quadraticPoint(Offset a, Offset b, Offset c, double t) {
-    final inv = 1 - t;
-    return Offset(
-      inv * inv * a.dx + 2 * inv * t * b.dx + t * t * c.dx,
-      inv * inv * a.dy + 2 * inv * t * b.dy + t * t * c.dy,
-    );
-  }
-
-  void _paintStars(Canvas canvas, Size size) {
-    final paint = Paint()..color = Colors.white.withValues(alpha: 0.30);
-    for (var i = 0; i < 46; i++) {
-      final x = (((i * 73) % 101) / 101) * size.width;
-      final y = (((i * 37) % 61) / 61) * size.height * 0.9;
-      final radius = i % 7 == 0 ? 1.4 : (i % 3 == 0 ? 0.9 : 0.6);
-      canvas.drawCircle(Offset(x, y), radius, paint);
-    }
-  }
-
-  void _paintHorizon(Canvas canvas, Size size) {
-    final horizon = Paint()
-      ..color = Colors.white.withValues(alpha: 0.06)
-      ..strokeWidth = 1;
-    for (var i = 1; i <= 4; i++) {
-      final y = size.height * (0.88 + i * 0.03);
-      canvas.drawLine(Offset(0, y), Offset(size.width, y), horizon);
-    }
-    canvas.drawLine(
-      Offset(0, size.height * 0.88),
-      Offset(size.width, size.height * 0.88),
-      Paint()
-        ..color = color.withValues(alpha: 0.18)
-        ..strokeWidth = 1.2,
-    );
-  }
-
-  void _paintPlane(Canvas canvas, Offset end, Offset control, Color color) {
-    final angle = math.atan2(end.dy - control.dy, end.dx - control.dx);
-    canvas.save();
-    canvas.translate(end.dx, end.dy);
-    canvas.rotate(angle);
-
-    final body = color == AppColors.red ? AppColors.red : AppColors.cream;
-    final glow = Paint()
-      ..color = body.withValues(alpha: 0.45)
-      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 7);
-    canvas.drawCircle(Offset.zero, 9, glow);
-
-    final plane = Path()
-      ..moveTo(15, 0)
-      ..lineTo(-4, -6)
-      ..lineTo(-1, 0)
-      ..lineTo(-4, 6)
-      ..close();
-    canvas.drawPath(plane, Paint()..color = body);
-
-    final wing = Path()
-      ..moveTo(0, 0)
-      ..lineTo(-9, -10)
-      ..lineTo(-3, 0)
-      ..lineTo(-9, 10)
-      ..close();
-    canvas.drawPath(wing, Paint()..color = color);
-
-    if (crashed) {
-      final spark = Paint()
-        ..color = AppColors.red
-        ..strokeWidth = 2
-        ..strokeCap = StrokeCap.round;
-      for (var i = 0; i < 6; i++) {
-        final theta = i * math.pi / 3;
-        final inner = Offset(math.cos(theta) * 12, math.sin(theta) * 12);
-        final outer = Offset(math.cos(theta) * 20, math.sin(theta) * 20);
-        canvas.drawLine(inner, outer, spark);
-      }
-    }
-    canvas.restore();
-  }
-
-  @override
-  bool shouldRepaint(covariant _AviatorSkyPainter oldDelegate) {
-    return oldDelegate.progress != progress ||
-        oldDelegate.crashed != crashed ||
-        oldDelegate.color != color ||
-        oldDelegate.active != active;
-  }
-}
