@@ -208,10 +208,7 @@ class _WalletScreenState extends State<WalletScreen>
     try {
       // La page de l'opérateur s'ouvre dans le navigateur : le code secret
       // n'est jamais saisi dans WinnerLife.
-      final opened = await launchUrl(
-        uri,
-        mode: LaunchMode.externalApplication,
-      );
+      final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
       if (!opened && mounted) {
         _showMessage(
           'Impossible d’ouvrir la page de paiement. Copiez le lien ci-dessous.',
@@ -372,6 +369,30 @@ class _WalletScreenState extends State<WalletScreen>
     }
   }
 
+  Future<void> _openPromoDialog() async {
+    final result = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (_) => const _PromoCodeDialog(),
+    );
+    if (result == null || !mounted) return;
+    final rawBalance = result['newBalanceGNF'];
+    if (rawBalance is num) {
+      setState(() => _balance = rawBalance.toInt());
+    }
+    final rawMessage = result['message'];
+    final rawAmount = result['amountGNF'];
+    final amount = rawAmount is num
+        ? rawAmount.toInt()
+        : int.tryParse('${rawAmount ?? ''}');
+    final message = rawMessage is String && rawMessage.trim().isNotEmpty
+        ? rawMessage.trim()
+        : amount == null
+        ? 'Code promo appliqué.'
+        : 'Code promo appliqué : +${formatGnf(amount)} offerts.';
+    _showMessage(message);
+    await _load();
+  }
+
   Future<void> _showKycRequired() async {
     final goToKyc = await showDialog<bool>(
       context: context,
@@ -409,6 +430,15 @@ class _WalletScreenState extends State<WalletScreen>
         appBar: AppBar(
           title: const Text('Portefeuille'),
           backgroundColor: AppColors.night,
+          actions: [
+            TextButton.icon(
+              key: const Key('wallet-promo-button'),
+              onPressed: _openPromoDialog,
+              style: TextButton.styleFrom(foregroundColor: AppColors.gold),
+              icon: const Icon(Icons.card_giftcard_outlined, size: 18),
+              label: const Text('Code promo'),
+            ),
+          ],
         ),
         body: Column(
           children: [
@@ -1206,6 +1236,9 @@ class _TransactionTile extends StatelessWidget {
       'entry_fee' => Icons.emoji_events_outlined,
       'prize' => Icons.workspace_premium,
       'casino_bet' => Icons.casino,
+      'football_cashout' => Icons.price_check_outlined,
+      'signup_bonus' => Icons.card_giftcard_outlined,
+      'promo_code' => Icons.confirmation_number_outlined,
       _ => Icons.swap_horiz,
     };
     final color = positive ? AppColors.green : AppColors.red;
@@ -1465,6 +1498,125 @@ class _ReferenceDialogState extends State<_ReferenceDialog> {
           child: const Text('Annuler'),
         ),
         FilledButton(onPressed: _submit, child: const Text('Enregistrer')),
+      ],
+    );
+  }
+}
+
+/// Saisie d'un code promo : le serveur seul valide le code, les limites
+/// d'utilisation et crédite le portefeuille.
+class _PromoCodeDialog extends StatefulWidget {
+  const _PromoCodeDialog();
+
+  @override
+  State<_PromoCodeDialog> createState() => _PromoCodeDialogState();
+}
+
+class _PromoCodeDialogState extends State<_PromoCodeDialog> {
+  final TextEditingController _controller = TextEditingController();
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (_busy) return;
+    final code = _controller.text.trim().toUpperCase();
+    if (!RegExp(r'^[A-Z0-9_-]{3,32}$').hasMatch(code)) {
+      setState(() {
+        _error = 'Code invalide (3 à 32 lettres, chiffres, - ou _).';
+      });
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    Map<String, dynamic> response;
+    try {
+      response = await ApiService.redeemPromo(code);
+    } catch (_) {
+      response = const {
+        'success': false,
+        'error': 'Connexion au serveur impossible. Vérifiez votre réseau.',
+      };
+    }
+    if (!mounted) return;
+    if (response['success'] == true) {
+      Navigator.pop(context, response);
+      return;
+    }
+    final rawError = response['error'];
+    setState(() {
+      _busy = false;
+      _error = rawError is String && rawError.trim().isNotEmpty
+          ? rawError.trim()
+          : 'Code invalide ou expiré.';
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Code promo'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Saisissez votre code pour recevoir son montant sur votre solde.',
+            style: TextStyle(fontSize: 13),
+          ),
+          const SizedBox(height: 14),
+          TextField(
+            key: const Key('promo-code-field'),
+            controller: _controller,
+            autofocus: true,
+            enabled: !_busy,
+            textCapitalization: TextCapitalization.characters,
+            autocorrect: false,
+            enableSuggestions: false,
+            inputFormatters: [
+              FilteringTextInputFormatter.allow(RegExp(r'[A-Za-z0-9_-]')),
+              LengthLimitingTextInputFormatter(32),
+            ],
+            onSubmitted: (_) => _submit(),
+            decoration: InputDecoration(
+              labelText: 'Code promo',
+              hintText: 'WINNER2026',
+              errorText: _error,
+              border: const OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 10),
+          const Text(
+            'Chaque code ne peut être utilisé qu’une seule fois par joueur, '
+            'dans la limite des places disponibles.',
+            style: TextStyle(fontSize: 11, color: AppColors.muted),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: _busy ? null : () => Navigator.pop(context),
+          child: const Text('Annuler'),
+        ),
+        FilledButton(
+          key: const Key('promo-code-submit'),
+          onPressed: _busy ? null : _submit,
+          child: _busy
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Text('Appliquer'),
+        ),
       ],
     );
   }

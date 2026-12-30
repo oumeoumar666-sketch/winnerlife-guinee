@@ -163,7 +163,9 @@ class _AuthScreenState extends State<AuthScreen> {
     required String fallback,
   }) {
     final raw = response['error'];
-    var message = raw is String && raw.trim().isNotEmpty ? raw.trim() : fallback;
+    var message = raw is String && raw.trim().isNotEmpty
+        ? raw.trim()
+        : fallback;
     final attempts = response['attemptsLeft'];
     if (response['code'] == 'invalid_code' && attempts is num) {
       message = '$message Essais restants : ${attempts.toInt()}.';
@@ -193,7 +195,7 @@ class _AuthScreenState extends State<AuthScreen> {
   /// Applique le code promo saisi (s'il y en a un) une fois la session ouverte.
   /// Renvoie le message à afficher, ou null si aucun code n'a été saisi.
   Future<String?> _redeemPendingPromo() async {
-    final code = _promoController.text.trim();
+    final code = _promoController.text.trim().toUpperCase();
     if (code.isEmpty) return null;
     Map<String, dynamic> result;
     try {
@@ -322,7 +324,7 @@ class _AuthScreenState extends State<AuthScreen> {
       final notices = <String>[
         if (isNewAccount && promoNotice == null && balance > 0)
           'Bonus d’inscription : +${formatGnf(balance)} offerts.',
-        if (promoNotice != null) promoNotice,
+        ?promoNotice,
       ];
       _showAuthNotice(notices.join(' '));
       if (isNewAccount) {
@@ -537,6 +539,42 @@ class _AuthScreenState extends State<AuthScreen> {
     };
   }
 
+  List<Widget> _buildPromoField() {
+    return [
+      const SizedBox(height: 14),
+      const _FieldLabel('Code promo (optionnel)'),
+      const SizedBox(height: 8),
+      TextField(
+        key: const Key('auth-promo-field'),
+        controller: _promoController,
+        textCapitalization: TextCapitalization.characters,
+        textInputAction: TextInputAction.next,
+        autocorrect: false,
+        enableSuggestions: false,
+        inputFormatters: [
+          FilteringTextInputFormatter.allow(RegExp(r'[A-Za-z0-9_-]')),
+          LengthLimitingTextInputFormatter(32),
+        ],
+        style: const TextStyle(
+          color: AppColors.cream,
+          fontSize: 16,
+          fontWeight: FontWeight.w700,
+          letterSpacing: 1.0,
+        ),
+        decoration: const InputDecoration(
+          hintText: 'WINNER2026',
+          prefixIcon: Icon(
+            Icons.card_giftcard_outlined,
+            color: AppColors.gold,
+            size: 20,
+          ),
+          helperText: 'Crédité après l’ouverture du compte',
+          helperStyle: TextStyle(color: AppColors.muted, fontSize: 10.5),
+        ),
+      ),
+    ];
+  }
+
   List<Widget> _buildFirebaseSection() {
     final reset = _firebaseMode == _FirebaseMode.reset;
     final signUp = _firebaseMode == _FirebaseMode.signUp;
@@ -657,6 +695,7 @@ class _AuthScreenState extends State<AuthScreen> {
           ),
         ),
       ],
+      if (signUp) ..._buildPromoField(),
       const SizedBox(height: 18),
       FilledButton(
         onPressed: _firebaseBusy ? null : _firebaseSubmit,
@@ -742,6 +781,7 @@ class _AuthScreenState extends State<AuthScreen> {
         ),
       ),
       if (!hasChallenge) ...[
+        ..._buildPromoField(),
         const SizedBox(height: 16),
         FilledButton(
           key: const Key('phone-request-button'),
@@ -848,7 +888,9 @@ class _AuthScreenState extends State<AuthScreen> {
 
   String get _title {
     if (_showPhone) {
-      return widget.startInSignUp ? 'Crée ton compte' : 'Bienvenue dans l’arène';
+      return widget.startInSignUp
+          ? 'Crée ton compte'
+          : 'Bienvenue dans l’arène';
     }
     if (_firebaseConfig != null) return _firebaseTitle;
     return 'Bienvenue dans l’arène';
@@ -925,7 +967,10 @@ class _AuthScreenState extends State<AuthScreen> {
                           child: TextButton.icon(
                             key: const Key('auth-back'),
                             onPressed: () => Navigator.of(context).maybePop(),
-                            icon: const Icon(Icons.arrow_back_rounded, size: 16),
+                            icon: const Icon(
+                              Icons.arrow_back_rounded,
+                              size: 16,
+                            ),
                             label: const Text('Retour'),
                           ),
                         ),

@@ -18,6 +18,10 @@ analyzer:
     - windows/**
     - macos/**
     - linux/**
+    - backend/**
+    - lib_backup_*/**
+    - "**/lib_backup_*/**"
+    - "**/_backup_*/**"
 
 linter:
   # The lint rules applied to this project can be customized in the

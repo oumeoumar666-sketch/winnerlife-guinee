@@ -146,14 +146,16 @@ void main() {
       final match = FootballMatch.fromJson(_match())!;
       final quick = footballQuick1x2(match);
       expect(quick.map((entry) => entry.code).toList(), ['1', 'N', '2']);
-      expect(
-        quick.map((entry) => entry.option.selection).toList(),
-        ['home', 'draw', 'away'],
-      );
-      expect(
-        quick.map((entry) => entry.option.odds).toList(),
-        [1.85, 3.4, 4.2],
-      );
+      expect(quick.map((entry) => entry.option.selection).toList(), [
+        'home',
+        'draw',
+        'away',
+      ]);
+      expect(quick.map((entry) => entry.option.odds).toList(), [
+        1.85,
+        3.4,
+        4.2,
+      ]);
       expect(quick.first.option.market, 'matchResult');
       expect(quick.first.option.label, 'Victoire Horoya AC');
       expect(quick[1].option.label, 'Match nul');
@@ -193,14 +195,8 @@ void main() {
         footballDayLabel(DateTime(2026, 12, 23, 20), now: now),
         'Aujourd’hui',
       );
-      expect(
-        footballDayLabel(DateTime(2026, 12, 24, 18), now: now),
-        'Demain',
-      );
-      expect(
-        footballDayLabel(DateTime(2026, 12, 22, 12), now: now),
-        'Hier',
-      );
+      expect(footballDayLabel(DateTime(2026, 12, 24, 18), now: now), 'Demain');
+      expect(footballDayLabel(DateTime(2026, 12, 22, 12), now: now), 'Hier');
       expect(
         footballDayLabel(DateTime(2026, 12, 25, 12), now: now),
         'Ven. 25 déc.',
@@ -287,10 +283,7 @@ void main() {
         ).map((match) => match.id).toList(),
         ['today_late', 'today_early'],
       );
-      expect(
-        footballMatchesOnDay(matches, DateTime(2026, 12, 26)),
-        isEmpty,
-      );
+      expect(footballMatchesOnDay(matches, DateTime(2026, 12, 26)), isEmpty);
     });
 
     test('filtres « Mes paris » : libellés, comptes et sélection', () {
@@ -300,12 +293,14 @@ void main() {
         'won',
         'lost',
         'refunded',
+        'cashed_out',
       ]);
       expect(footballBetFilterLabel('all'), 'Tous');
       expect(footballBetFilterLabel('pending'), 'En attente');
       expect(footballBetFilterLabel('won'), 'Gagnés');
       expect(footballBetFilterLabel('lost'), 'Perdus');
       expect(footballBetFilterLabel('refunded'), 'Remboursés');
+      expect(footballBetFilterLabel('cashed_out'), 'Cashout');
 
       final bets = [
         FootballBet.fromJson(
@@ -320,21 +315,26 @@ void main() {
         FootballBet.fromJson(
           _bet(id: 'b4', status: 'refunded', selectionLabel: 'Victoire C'),
         )!,
+        FootballBet.fromJson(
+          _bet(id: 'b5', status: 'cashed_out', selectionLabel: 'Victoire D'),
+        )!,
       ];
 
       expect(footballBetStatusCounts(bets), {
-        'all': 4,
+        'all': 5,
         'pending': 1,
         'won': 1,
         'lost': 1,
         'refunded': 1,
+        'cashed_out': 1,
       });
-      expect(filterFootballBets(bets, 'all'), hasLength(4));
-      expect(filterFootballBets(bets, ''), hasLength(4));
+      expect(filterFootballBets(bets, 'all'), hasLength(5));
+      expect(filterFootballBets(bets, ''), hasLength(5));
       expect(filterFootballBets(bets, 'won').single.id, 'b2');
       expect(filterFootballBets(bets, 'lost').single.id, 'b3');
       expect(filterFootballBets(bets, 'refunded').single.id, 'b4');
       expect(filterFootballBets(bets, 'pending').single.id, 'b1');
+      expect(filterFootballBets(bets, 'cashed_out').single.id, 'b5');
       expect(filterFootballBets(bets, 'unknown'), isEmpty);
     });
   });
@@ -373,7 +373,10 @@ void main() {
             'bets': const [],
           });
         }
-        return _json({'success': false, 'error': 'Route inconnue'}, status: 404);
+        return _json({
+          'success': false,
+          'error': 'Route inconnue',
+        }, status: 404);
       });
 
       await http.runWithClient(() async {
@@ -381,15 +384,9 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.byKey(const Key('football-combo-bar')), findsNothing);
-        final home1 = find.byKey(
-          const Key('football-quick-odd-match_1-home'),
-        );
-        final draw1 = find.byKey(
-          const Key('football-quick-odd-match_1-draw'),
-        );
-        final home2 = find.byKey(
-          const Key('football-quick-odd-match_2-home'),
-        );
+        final home1 = find.byKey(const Key('football-quick-odd-match_1-home'));
+        final draw1 = find.byKey(const Key('football-quick-odd-match_1-draw'));
+        final home2 = find.byKey(const Key('football-quick-odd-match_2-home'));
         expect(home1, findsOneWidget);
         expect(draw1, findsOneWidget);
         expect(home2, findsOneWidget);
@@ -438,10 +435,7 @@ void main() {
           findsOneWidget,
         );
         expect(
-          find.descendant(
-            of: sheet,
-            matching: find.text('Victoire Barcelona'),
-          ),
+          find.descendant(of: sheet, matching: find.text('Victoire Barcelona')),
           findsOneWidget,
         );
         expect(
@@ -473,141 +467,125 @@ void main() {
     },
   );
 
-  testWidgets(
-    'le coupon règle un pari simple avec sa propre mise',
-    (tester) async {
-      tester.view.physicalSize = const Size(420, 1600);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
+  testWidgets('le coupon règle un pari simple avec sa propre mise', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(420, 1600);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
 
-      final match1 = _match(id: 'match_1');
-      final betsRequests = <http.Request>[];
-      var balance = 50000;
-      var bets = <Map<String, dynamic>>[];
+    final match1 = _match(id: 'match_1');
+    final betsRequests = <http.Request>[];
+    var balance = 50000;
+    var bets = <Map<String, dynamic>>[];
 
-      final client = MockClient((request) async {
-        final path = request.url.path;
-        if (path == '/api/wallet/user_1') {
-          return _json({'success': true, 'balanceGNF': balance});
-        }
-        if (path == '/api/football/matches') {
-          return _json({
-            'success': true,
-            'matches': [match1],
-          });
-        }
-        if (request.method == 'POST' && path == '/api/football/bets') {
-          betsRequests.add(request);
-          final body = jsonDecode(request.body) as Map<String, dynamic>;
-          final amount = (body['amountGNF'] as num).toInt();
-          final placed = _bet(
-            id: 'fbbet_new',
-            status: 'pending',
-            selectionLabel: 'Victoire Horoya AC',
-            potentialPayoutGNF:
-                (amount * 1.85 + 0.0001).floor(),
-          );
-          balance = 48000;
-          bets = [placed];
-          return _json({
-            'success': true,
-            'duplicated': false,
-            'bet': placed,
-            'newBalanceGNF': 48000,
-          });
-        }
-        if (path == '/api/football/bets/mine') {
-          return _json({
-            'success': true,
-            'balanceGNF': balance,
-            'bets': bets,
-          });
-        }
-        return _json({'success': false, 'error': 'Route inconnue'}, status: 404);
+    final client = MockClient((request) async {
+      final path = request.url.path;
+      if (path == '/api/wallet/user_1') {
+        return _json({'success': true, 'balanceGNF': balance});
+      }
+      if (path == '/api/football/matches') {
+        return _json({
+          'success': true,
+          'matches': [match1],
+        });
+      }
+      if (request.method == 'POST' && path == '/api/football/bets') {
+        betsRequests.add(request);
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        final amount = (body['amountGNF'] as num).toInt();
+        final placed = _bet(
+          id: 'fbbet_new',
+          status: 'pending',
+          selectionLabel: 'Victoire Horoya AC',
+          potentialPayoutGNF: (amount * 1.85 + 0.0001).floor(),
+        );
+        balance = 48000;
+        bets = [placed];
+        return _json({
+          'success': true,
+          'duplicated': false,
+          'bet': placed,
+          'newBalanceGNF': 48000,
+        });
+      }
+      if (path == '/api/football/bets/mine') {
+        return _json({'success': true, 'balanceGNF': balance, 'bets': bets});
+      }
+      return _json({'success': false, 'error': 'Route inconnue'}, status: 404);
+    });
+
+    await http.runWithClient(() async {
+      await tester.pumpWidget(const MaterialApp(home: FootballScreen()));
+      await tester.pumpAndSettle();
+
+      final home1 = find.byKey(const Key('football-quick-odd-match_1-home'));
+      await tester.ensureVisible(home1);
+      await tester.pumpAndSettle();
+      await tester.tap(home1);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('football-combo-bar')));
+      await tester.pumpAndSettle();
+
+      final sheet = find.byKey(const Key('football-combo-sheet'));
+      expect(sheet, findsOneWidget);
+      expect(
+        find.descendant(of: sheet, matching: find.text('Mon coupon')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: sheet, matching: find.byType(TextField)),
+        findsOneWidget,
+      );
+
+      await tester.enterText(
+        find.byKey(const Key('football-single-amount-match_1')),
+        '2000',
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: sheet,
+          matching: find.text('Valider le pari simple · 2 000 GNF'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: sheet, matching: find.text('3 700 GNF')),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(const Key('football-single-submit-match_1')));
+      await tester.pumpAndSettle();
+
+      expect(betsRequests, hasLength(1));
+      final sent = betsRequests.single;
+      expect(sent.headers['Authorization'], 'Bearer token_test');
+      expect(sent.headers['Idempotency-Key'], startsWith('football-'));
+      expect(jsonDecode(sent.body), {
+        'matchId': 'match_1',
+        'market': 'matchResult',
+        'selection': 'home',
+        'amountGNF': 2000,
       });
 
-      await http.runWithClient(() async {
-        await tester.pumpWidget(const MaterialApp(home: FootballScreen()));
-        await tester.pumpAndSettle();
+      expect(find.byKey(const Key('football-combo-sheet')), findsNothing);
+      expect(find.byKey(const Key('football-combo-bar')), findsNothing);
+      expect(find.textContaining('1 pari simple enregistré'), findsOneWidget);
+      expect(find.textContaining('48 000 GNF'), findsWidgets);
 
-        final home1 = find.byKey(
-          const Key('football-quick-odd-match_1-home'),
-        );
-        await tester.ensureVisible(home1);
-        await tester.pumpAndSettle();
-        await tester.tap(home1);
-        await tester.pumpAndSettle();
+      await tester.tap(find.text('Mes paris'));
+      await tester.pumpAndSettle();
+      expect(find.text('Gain potentiel : 3 700 GNF'), findsOneWidget);
+      expect(find.text('En attente'), findsOneWidget);
+      expect(find.byKey(const Key('football-bets-filter-won')), findsOneWidget);
 
-        await tester.tap(find.byKey(const Key('football-combo-bar')));
-        await tester.pumpAndSettle();
-
-        final sheet = find.byKey(const Key('football-combo-sheet'));
-        expect(sheet, findsOneWidget);
-        expect(
-          find.descendant(of: sheet, matching: find.text('Mon coupon')),
-          findsOneWidget,
-        );
-        expect(
-          find.descendant(of: sheet, matching: find.byType(TextField)),
-          findsOneWidget,
-        );
-
-        await tester.enterText(
-          find.byKey(const Key('football-single-amount-match_1')),
-          '2000',
-        );
-        await tester.pumpAndSettle();
-        expect(
-          find.descendant(
-            of: sheet,
-            matching: find.text('Valider le pari simple · 2 000 GNF'),
-          ),
-          findsOneWidget,
-        );
-        expect(
-          find.descendant(of: sheet, matching: find.text('3 700 GNF')),
-          findsOneWidget,
-        );
-
-        await tester.tap(
-          find.byKey(const Key('football-single-submit-match_1')),
-        );
-        await tester.pumpAndSettle();
-
-        expect(betsRequests, hasLength(1));
-        final sent = betsRequests.single;
-        expect(sent.headers['Authorization'], 'Bearer token_test');
-        expect(sent.headers['Idempotency-Key'], startsWith('football-'));
-        expect(jsonDecode(sent.body), {
-          'matchId': 'match_1',
-          'market': 'matchResult',
-          'selection': 'home',
-          'amountGNF': 2000,
-        });
-
-        expect(find.byKey(const Key('football-combo-sheet')), findsNothing);
-        expect(find.byKey(const Key('football-combo-bar')), findsNothing);
-        expect(
-          find.textContaining('1 pari simple enregistré'),
-          findsOneWidget,
-        );
-        expect(find.textContaining('48 000 GNF'), findsWidgets);
-
-        await tester.tap(find.text('Mes paris'));
-        await tester.pumpAndSettle();
-        expect(find.text('Gain potentiel : 3 700 GNF'), findsOneWidget);
-        expect(find.text('En attente'), findsOneWidget);
-        expect(
-          find.byKey(const Key('football-bets-filter-won')),
-          findsOneWidget,
-        );
-
-        await tester.pumpWidget(const SizedBox());
-        await tester.pump();
-      }, () => client);
-    },
-  );
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    }, () => client);
+  });
 
   testWidgets('« Mes paris » filtre les paris par statut', (tester) async {
     tester.view.physicalSize = const Size(900, 1200);
@@ -815,7 +793,10 @@ void main() {
             'newBalanceGNF': 49000,
           });
         }
-        return _json({'success': false, 'error': 'Route inconnue'}, status: 404);
+        return _json({
+          'success': false,
+          'error': 'Route inconnue',
+        }, status: 404);
       });
 
       await http.runWithClient(() async {
@@ -894,10 +875,7 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(find.text('Match nul remboursé'), findsOneWidget);
-        expect(
-          find.text('Victoire Horoya AC (nul remboursé)'),
-          findsOneWidget,
-        );
+        expect(find.text('Victoire Horoya AC (nul remboursé)'), findsOneWidget);
         await tester.pageBack();
         await tester.pumpAndSettle();
 
@@ -971,14 +949,10 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
-      const homeLogo =
-          'https://a.espncdn.com/i/teamlogos/soccer/500/358.png';
-      const awayLogo =
-          'https://a.espncdn.com/i/teamlogos/soccer/500/382.png';
-      const homeLogo2 =
-          'https://a.espncdn.com/i/teamlogos/soccer/500/83.png';
-      const awayLogo2 =
-          'https://a.espncdn.com/i/teamlogos/soccer/500/86.png';
+      const homeLogo = 'https://a.espncdn.com/i/teamlogos/soccer/500/358.png';
+      const awayLogo = 'https://a.espncdn.com/i/teamlogos/soccer/500/382.png';
+      const homeLogo2 = 'https://a.espncdn.com/i/teamlogos/soccer/500/83.png';
+      const awayLogo2 = 'https://a.espncdn.com/i/teamlogos/soccer/500/86.png';
       final match = _match(homeTeamLogo: homeLogo, awayTeamLogo: awayLogo);
       final match2 = _match(
         id: 'match_2',
@@ -1058,7 +1032,10 @@ void main() {
             'bets': [singleBet, comboBet],
           });
         }
-        return _json({'success': false, 'error': 'Route inconnue'}, status: 404);
+        return _json({
+          'success': false,
+          'error': 'Route inconnue',
+        }, status: 404);
       });
 
       await http.runWithClient(() async {
@@ -1069,22 +1046,10 @@ void main() {
             tester.widget<FootballTeamLogo>(find.byKey(Key(key)));
 
         // Cartes de match.
-        expect(
-          logoAt('football-card-home-logo-match_1').url,
-          homeLogo,
-        );
-        expect(
-          logoAt('football-card-away-logo-match_1').url,
-          awayLogo,
-        );
-        expect(
-          logoAt('football-card-home-logo-match_2').url,
-          homeLogo2,
-        );
-        expect(
-          logoAt('football-card-away-logo-match_2').url,
-          awayLogo2,
-        );
+        expect(logoAt('football-card-home-logo-match_1').url, homeLogo);
+        expect(logoAt('football-card-away-logo-match_1').url, awayLogo);
+        expect(logoAt('football-card-home-logo-match_2').url, homeLogo2);
+        expect(logoAt('football-card-away-logo-match_2').url, awayLogo2);
 
         // Coupon : deux cotes 1 pour ouvrir le mode combiné.
         for (final id in ['match_1', 'match_2']) {
@@ -1096,42 +1061,18 @@ void main() {
         }
         await tester.tap(find.byKey(const Key('football-combo-bar')));
         await tester.pumpAndSettle();
-        expect(
-          logoAt('football-combo-home-logo-match_1').url,
-          homeLogo,
-        );
-        expect(
-          logoAt('football-combo-away-logo-match_1').url,
-          awayLogo,
-        );
-        expect(
-          logoAt('football-combo-home-logo-match_2').url,
-          homeLogo2,
-        );
-        expect(
-          logoAt('football-combo-away-logo-match_2').url,
-          awayLogo2,
-        );
+        expect(logoAt('football-combo-home-logo-match_1').url, homeLogo);
+        expect(logoAt('football-combo-away-logo-match_1').url, awayLogo);
+        expect(logoAt('football-combo-home-logo-match_2').url, homeLogo2);
+        expect(logoAt('football-combo-away-logo-match_2').url, awayLogo2);
 
         // Mode simple : chaque carte de pari simple garde ses logos.
         await tester.tap(find.byKey(const Key('football-slip-mode-single')));
         await tester.pumpAndSettle();
-        expect(
-          logoAt('football-single-home-logo-match_1').url,
-          homeLogo,
-        );
-        expect(
-          logoAt('football-single-away-logo-match_1').url,
-          awayLogo,
-        );
-        expect(
-          logoAt('football-single-home-logo-match_2').url,
-          homeLogo2,
-        );
-        expect(
-          logoAt('football-single-away-logo-match_2').url,
-          awayLogo2,
-        );
+        expect(logoAt('football-single-home-logo-match_1').url, homeLogo);
+        expect(logoAt('football-single-away-logo-match_1').url, awayLogo);
+        expect(logoAt('football-single-home-logo-match_2').url, homeLogo2);
+        expect(logoAt('football-single-away-logo-match_2').url, awayLogo2);
         await tester.tap(find.byKey(const Key('football-combo-close')));
         await tester.pumpAndSettle();
 
@@ -1146,22 +1087,10 @@ void main() {
         // Mes paris : pari simple et jambe de combiné.
         await tester.tap(find.text('Mes paris'));
         await tester.pumpAndSettle();
-        expect(
-          logoAt('football-bet-home-logo-b_single').url,
-          homeLogo,
-        );
-        expect(
-          logoAt('football-bet-away-logo-b_single').url,
-          awayLogo,
-        );
-        expect(
-          logoAt('football-leg-home-logo-match_leg').url,
-          homeLogo,
-        );
-        expect(
-          logoAt('football-leg-away-logo-match_leg').url,
-          awayLogo,
-        );
+        expect(logoAt('football-bet-home-logo-b_single').url, homeLogo);
+        expect(logoAt('football-bet-away-logo-b_single').url, awayLogo);
+        expect(logoAt('football-leg-home-logo-match_leg').url, homeLogo);
+        expect(logoAt('football-leg-away-logo-match_leg').url, awayLogo);
 
         await tester.pumpWidget(const SizedBox());
         await tester.pump();

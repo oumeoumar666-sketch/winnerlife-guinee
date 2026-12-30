@@ -96,3 +96,7 @@ functions/lib/
 
 # Lockfile npm racine vide (le backend et functions ont le leur).
 /package-lock.json
+
+# Secrets de signature Android (mot de passe du keystore)
+android/SIGNATURE_WINNERLIFE.txt
+**/SIGNATURE_*.txt
