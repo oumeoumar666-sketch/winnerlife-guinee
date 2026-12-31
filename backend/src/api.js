@@ -126,6 +126,72 @@ function serializeCasinoBet(stored) {
   };
 }
 
+/**
+ * Vue publique d'une manche de Mines. Les positions des mines ne quittent le
+ * serveur qu'une fois la manche perdue ; le gain potentiel est calculé ici à
+ * partir de la mise stockée, jamais d'un montant envoyé par le client.
+ */
+function serializeMinesRound(
+  bet,
+  { transaction = null, duplicated = false, balanceGNF = null } = {},
+) {
+  const details = bet.details ?? {};
+  const stakeGNF = bet.stakeGNF;
+  const mines = Number(details.mines) || 3;
+  const pickedCells = Array.isArray(details.pickedCells)
+    ? [...details.pickedCells]
+    : [];
+  const picks = pickedCells.length;
+  const status =
+    details.status === 'won' || details.status === 'lost'
+      ? details.status
+      : 'active';
+  const payload = {
+    success: true,
+    game: 'mines',
+    roundId: bet.id,
+    status,
+    stakeGNF,
+    mines,
+    gridSize: casino.MINES_GRID_SIZE,
+    pickedCells,
+    lastReveal: details.lastReveal ?? null,
+    multiplier: casino.minesCurrentMultiplier(stakeGNF, mines, picks),
+    nextMultiplier:
+      status === 'active'
+        ? casino.minesNextMultiplier(stakeGNF, mines, picks)
+        : null,
+    currentPayoutGNF:
+      status === 'active'
+        ? casino.minesPayoutFor(stakeGNF, mines, picks)
+        : status === 'won'
+          ? bet.payoutGNF
+          : 0,
+    nextPayoutGNF:
+      status === 'active'
+        ? casino.minesNextPayout(stakeGNF, mines, picks)
+        : 0,
+    payoutGNF: status === 'won' ? bet.payoutGNF : 0,
+    netGNF:
+      status === 'won'
+        ? bet.payoutGNF - stakeGNF
+        : status === 'lost'
+          ? -stakeGNF
+          : 0,
+    won: status === 'won',
+    newBalanceGNF:
+      balanceGNF == null ? bet.balanceAfterGNF : balanceGNF,
+    duplicated: Boolean(duplicated),
+    transaction: transaction ? serializeTransaction(transaction) : null,
+  };
+  if (status === 'lost') {
+    payload.minePositions = Array.isArray(details.minePositions)
+      ? [...details.minePositions]
+      : [];
+  }
+  return payload;
+}
+
 /** Pari Aviator relu depuis la base (rejeu idempotent). */
 function serializeStoredAviatorBet(bet) {
   if (!bet) return null;
@@ -230,6 +296,19 @@ function serializePlayerGame(game) {
 
 function idempotencyKeyOf(req) {
   return req.get('idempotency-key') ?? req.body?.idempotencyKey ?? null;
+}
+
+/** Clé d'idempotence obligatoire pour toute action qui engage de l'argent. */
+function requiredIdempotencyKeyOf(req) {
+  const raw = idempotencyKeyOf(req);
+  const key = typeof raw === 'string' ? raw.trim() : '';
+  if (!key || key.length > 128) {
+    throw new ApiError(
+      'idempotency_required',
+      'Clé d’idempotence requise pour enregistrer le pari',
+    );
+  }
+  return key;
 }
 
 /** Entrée du journal d'audit : jamais le jeton, seulement son porteur déclaré. */
@@ -589,6 +668,10 @@ function createApi({
     roulette: 'Roulette',
     slots: 'Machines à sous',
     aviator: 'Aviator',
+    mines: 'Mines',
+    plinko: 'Plinko',
+    wheel: 'Roue de la fortune',
+    penalty: 'Penalty Kick',
     chess: 'Échecs',
     tournaments: 'Tournois',
   };
@@ -2077,6 +2160,235 @@ function createApi({
         idempotencyKey: idempotencyKeyOf(req),
       });
       res.json(serializeCasinoBet(stored));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // --- Lot 1 : Plinko, Roue de la fortune, Penalty Kick ------------------
+
+  router.post('/casino/plinko/drop', requireAuth, requireGame('plinko'), async (req, res, next) => {
+    try {
+      const outcome = casino.playPlinko(req.body);
+      const stored = await store.placeCasinoBet({
+        userId: req.user.id,
+        amountGNF: outcome.stakeGNF,
+        payoutGNF: outcome.payoutGNF,
+        game: 'plinko',
+        details: outcome,
+        idempotencyKey: idempotencyKeyOf(req),
+      });
+      res.json(serializeCasinoBet(stored));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post('/casino/wheel/spin', requireAuth, requireGame('wheel'), async (req, res, next) => {
+    try {
+      const outcome = casino.playWheel(req.body);
+      const stored = await store.placeCasinoBet({
+        userId: req.user.id,
+        amountGNF: outcome.stakeGNF,
+        payoutGNF: outcome.payoutGNF,
+        game: 'wheel',
+        details: outcome,
+        idempotencyKey: idempotencyKeyOf(req),
+      });
+      res.json(serializeCasinoBet(stored));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post('/casino/penalty/kick', requireAuth, requireGame('penalty'), async (req, res, next) => {
+    try {
+      const outcome = casino.playPenalty(req.body);
+      const stored = await store.placeCasinoBet({
+        userId: req.user.id,
+        amountGNF: outcome.stakeGNF,
+        payoutGNF: outcome.payoutGNF,
+        game: 'penalty',
+        details: outcome,
+        idempotencyKey: idempotencyKeyOf(req),
+      });
+      res.json(serializeCasinoBet(stored));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // --- Mines (manche persistée côté serveur) -----------------------------
+
+  router.get('/casino/mines/active', requireAuth, async (req, res, next) => {
+    try {
+      const balanceGNF = await store.getWallet(req.user.id);
+      const bet = await store.getActiveMinesRound(req.user.id);
+      if (!bet) {
+        res.json({ success: true, round: null, balanceGNF });
+        return;
+      }
+      res.json({
+        success: true,
+        round: serializeMinesRound(bet, { balanceGNF }),
+        balanceGNF,
+      });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post('/casino/mines/start', requireAuth, requireGame('mines'), async (req, res, next) => {
+    try {
+      const key = requiredIdempotencyKeyOf(req);
+      const round = casino.createMinesRound(req.body);
+      const stored = await store.startMinesRound({
+        userId: req.user.id,
+        amountGNF: round.stakeGNF,
+        details: {
+          game: 'mines',
+          status: 'active',
+          stakeGNF: round.stakeGNF,
+          mines: round.mines,
+          minePositions: round.minePositions,
+          pickedCells: [],
+          lastRevealKey: null,
+          lastReveal: null,
+        },
+        idempotencyKey: key,
+      });
+      res.json(
+        serializeMinesRound(stored.bet, {
+          transaction: stored.transaction,
+          duplicated: stored.duplicated,
+          balanceGNF: stored.balanceGNF,
+        }),
+      );
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // Révéler et encaisser restent possibles même si l'admin coupe Mines : une
+  // manche déjà ouverte doit toujours pouvoir être soldée (le joueur a payé).
+  router.post('/casino/mines/reveal', requireAuth, async (req, res, next) => {
+    try {
+      const key = requiredIdempotencyKeyOf(req);
+      const roundId = String(req.body?.roundId ?? '').trim();
+      if (!roundId) {
+        throw new ApiError('round_not_found', 'Manche introuvable', 404);
+      }
+      const stored = await store.mutateCasinoBet({
+        userId: req.user.id,
+        betId: roundId,
+        resolve: (bet) => {
+          if (bet.game !== 'mines') {
+            throw new ApiError('round_not_found', 'Manche introuvable', 404);
+          }
+          const details = bet.details ?? {};
+          if (details.lastRevealKey && details.lastRevealKey === key) {
+            return { duplicated: true };
+          }
+          if (details.status !== 'active') {
+            throw new ApiError(
+              'round_not_active',
+              'Cette manche est terminée',
+              409,
+            );
+          }
+          const step = casino.minesRevealStep(
+            {
+              stakeGNF: bet.stakeGNF,
+              mines: details.mines,
+              minePositions: details.minePositions,
+              pickedCells: details.pickedCells,
+            },
+            req.body?.cell,
+          );
+          const cell = casino.validateMinesCell(req.body?.cell);
+          const nextDetails = {
+            ...details,
+            pickedCells: step.pickedCells,
+            status: step.hitMine
+              ? 'lost'
+              : step.completed
+                ? 'won'
+                : 'active',
+            lastRevealKey: key,
+            lastReveal: { cell, hitMine: step.hitMine },
+          };
+          if (step.hitMine) nextDetails.hitCell = cell;
+          return {
+            details: nextDetails,
+            payoutGNF: step.completed ? step.payoutGNF : 0,
+            transactionKey: `mines-payout:${bet.id}`,
+          };
+        },
+      });
+      res.json(
+        serializeMinesRound(stored.bet, {
+          transaction: stored.transaction,
+          duplicated: stored.duplicated,
+          balanceGNF: stored.balanceGNF,
+        }),
+      );
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post('/casino/mines/cashout', requireAuth, async (req, res, next) => {
+    try {
+      const roundId = String(req.body?.roundId ?? '').trim();
+      if (!roundId) {
+        throw new ApiError('round_not_found', 'Manche introuvable', 404);
+      }
+      const stored = await store.mutateCasinoBet({
+        userId: req.user.id,
+        betId: roundId,
+        resolve: (bet) => {
+          if (bet.game !== 'mines') {
+            throw new ApiError('round_not_found', 'Manche introuvable', 404);
+          }
+          const details = bet.details ?? {};
+          if (details.status === 'won') {
+            return { duplicated: true };
+          }
+          if (details.status !== 'active') {
+            throw new ApiError('round_lost', 'La manche est perdue', 409);
+          }
+          const picked = Array.isArray(details.pickedCells)
+            ? details.pickedCells
+            : [];
+          if (picked.length === 0) {
+            throw new ApiError(
+              'no_picks',
+              'Révélez au moins une case avant d’encaisser',
+            );
+          }
+          const payoutGNF = casino.minesPayoutFor(
+            bet.stakeGNF,
+            details.mines,
+            picked.length,
+          );
+          return {
+            details: {
+              ...details,
+              status: 'won',
+              settledWith: 'cashout',
+            },
+            payoutGNF,
+            transactionKey: `mines-payout:${bet.id}`,
+          };
+        },
+      });
+      res.json(
+        serializeMinesRound(stored.bet, {
+          transaction: stored.transaction,
+          duplicated: stored.duplicated,
+          balanceGNF: stored.balanceGNF,
+        }),
+      );
     } catch (error) {
       next(error);
     }

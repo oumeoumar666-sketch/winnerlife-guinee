@@ -59,6 +59,42 @@ const List<GameUniverse> gameUniverses = [
     accent: Color(0xFF9C85FF),
     icon: Icons.casino_rounded,
   ),
+  GameUniverse(
+    id: 'mines',
+    title: 'Mines',
+    subtitle: 'Grille 5×5, évitez les mines et encaissez à tout moment',
+    asset: '',
+    badge: 'CASINO',
+    accent: Color(0xFFE85D75),
+    icon: Icons.grid_view_rounded,
+  ),
+  GameUniverse(
+    id: 'plinko',
+    title: 'Plinko',
+    subtitle: 'Lâchez la bille : 13 cases et des gains jusqu’à ×160',
+    asset: '',
+    badge: 'CASINO',
+    accent: Color(0xFF4DD0E1),
+    icon: Icons.account_tree_rounded,
+  ),
+  GameUniverse(
+    id: 'wheel',
+    title: 'Roue de la fortune',
+    subtitle: '24 segments, multiplicateurs jusqu’à ×5',
+    asset: '',
+    badge: 'CASINO',
+    accent: Color(0xFFFFB74D),
+    icon: Icons.toys_rounded,
+  ),
+  GameUniverse(
+    id: 'penalty',
+    title: 'Penalty Kick',
+    subtitle: 'Déjouez le gardien et marquez jusqu’à ×1,26',
+    asset: '',
+    badge: 'CASINO',
+    accent: Color(0xFF66BB6A),
+    icon: Icons.sports_soccer_rounded,
+  ),
 ];
 
 GameUniverse gameUniverseById(String id) =>

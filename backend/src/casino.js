@@ -1,6 +1,7 @@
 'use strict';
 
-// Jeux de casino : roulette et machine à sous.
+// Jeux de casino : roulette, machine à sous, mines, plinko, roue de la
+// fortune et penalty kick.
 //
 // Toute la décision est prise ici, côté serveur : le client envoie une mise et
 // un choix, jamais un résultat. Les tirages utilisent le générateur
@@ -11,6 +12,10 @@
 //   - rouge/noir, pair/impair, bas/haut : 2× (1:1 + mise)
 //   - douzaine/colonne : 3× (2:1 + mise)
 //   - machine à sous : 4× à 50× selon trois symboles identiques
+//   - mines : multiplicateur progressif (~97 % de retour), encaissable
+//   - plinko : 13 cases, risque faible/moyen/élevé (~97 % de retour)
+//   - roue de la fortune : 24 segments, ×0 à ×5 (~96,25 % de retour)
+//   - penalty kick : 6 zones, ×1,09 à ×1,26 (~96 % de retour)
 
 const crypto = require('node:crypto');
 const { ApiError } = require('./store');
@@ -287,6 +292,345 @@ function playSlots(body, { drawSymbol = drawSlotSymbol } = {}) {
   };
 }
 
+// ---------------------------------------------------------------------------
+// Mines (grille 5×5, mines cachées côté serveur)
+// ---------------------------------------------------------------------------
+
+const MINES_GRID_SIZE = 25;
+const MINES_MIN_MINES = 1;
+const MINES_MAX_MINES = 24;
+// Marge de la maison de 3 % : le multiplicateur suit la probabilité réelle de
+// révéler k cases sûres, arrondi au centième inférieur.
+const MINES_RTP = 0.97;
+
+function validateMinesCount(value) {
+  const mines = Number(value);
+  if (
+    !Number.isInteger(mines) ||
+    mines < MINES_MIN_MINES ||
+    mines > MINES_MAX_MINES
+  ) {
+    throw new ApiError(
+      'invalid_mines',
+      `Nombre de mines invalide : ${MINES_MIN_MINES} à ${MINES_MAX_MINES}`,
+    );
+  }
+  return mines;
+}
+
+/** Probabilité de révéler `picks` cases sûres d'affilée. */
+function minesSurvivalProbability(mines, picks) {
+  let probability = 1;
+  for (let index = 0; index < picks; index += 1) {
+    probability *= (MINES_GRID_SIZE - mines - index) / (MINES_GRID_SIZE - index);
+  }
+  return probability;
+}
+
+/** Multiplicateur brut (avant plafond de gain) après `picks` cases sûres. */
+function minesRawMultiplier(mines, picks) {
+  if (picks <= 0) return 1;
+  const raw = MINES_RTP / minesSurvivalProbability(mines, picks);
+  return Math.max(1.01, Math.floor(raw * 100 + 1e-9) / 100);
+}
+
+/** Plafond de multiplicateur lié au gain maximal autorisé pour cette mise. */
+function minesMaxMultiplier(stakeGNF) {
+  return Math.max(
+    1,
+    Math.floor((MAX_PAYOUT_GNF / stakeGNF) * 100 + 1e-9) / 100,
+  );
+}
+
+function minesEffectiveMultiplier(stakeGNF, mines, picks) {
+  const multiplier = minesRawMultiplier(mines, picks);
+  return Math.min(multiplier, minesMaxMultiplier(stakeGNF));
+}
+
+/** Multiplicateur courant : 1 tant qu'aucune case sûre n'a été révélée. */
+function minesCurrentMultiplier(stakeGNF, mines, picks) {
+  if (picks <= 0) return 1;
+  return minesEffectiveMultiplier(stakeGNF, mines, picks);
+}
+
+/** Multiplicateur du prochain tirage sûr, ou null si la grille est finie. */
+function minesNextMultiplier(stakeGNF, mines, picks) {
+  if (picks >= MINES_GRID_SIZE - mines) return null;
+  return minesEffectiveMultiplier(stakeGNF, mines, picks + 1);
+}
+
+function minesPayoutFor(stakeGNF, mines, picks) {
+  if (picks <= 0) return 0;
+  return toPayout(stakeGNF, minesCurrentMultiplier(stakeGNF, mines, picks));
+}
+
+function minesNextPayout(stakeGNF, mines, picks) {
+  const next = minesNextMultiplier(stakeGNF, mines, picks);
+  if (next == null) return 0;
+  return toPayout(stakeGNF, next);
+}
+
+/** Tire `mines` positions distinctes parmi les 25 cases (Fisher-Yates partiel). */
+function drawMinePositions(mines, { drawInt = randomInt } = {}) {
+  const cells = Array.from({ length: MINES_GRID_SIZE }, (_, index) => index);
+  for (let index = 0; index < mines; index += 1) {
+    const span = MINES_GRID_SIZE - index;
+    const offset = drawInt(span);
+    if (!Number.isInteger(offset) || offset < 0 || offset >= span) {
+      throw new Error('Tirage mines invalide');
+    }
+    const swap = index + offset;
+    const current = cells[index];
+    cells[index] = cells[swap];
+    cells[swap] = current;
+  }
+  return cells.slice(0, mines).sort((a, b) => a - b);
+}
+
+function validateMinesCell(value) {
+  const cell = Number(value);
+  if (!Number.isInteger(cell) || cell < 0 || cell >= MINES_GRID_SIZE) {
+    throw new ApiError('invalid_cell', 'Case invalide (0 à 24)');
+  }
+  return cell;
+}
+
+/** Prépare une manche : mise validée, nombre de mines et positions secrètes. */
+function createMinesRound(body, { minePositions, drawInt } = {}) {
+  const stakeGNF = toBetAmount(body?.amountGNF);
+  const mines = validateMinesCount(body?.mines ?? 3);
+  let positions = minePositions;
+  if (positions == null) {
+    positions = drawMinePositions(mines, { drawInt });
+  }
+  if (
+    !Array.isArray(positions) ||
+    positions.length !== mines ||
+    new Set(positions).size !== mines ||
+    positions.some(
+      (cell) => !Number.isInteger(cell) || cell < 0 || cell >= MINES_GRID_SIZE,
+    )
+  ) {
+    throw new Error('Positions de mines invalides');
+  }
+  return {
+    stakeGNF,
+    mines,
+    minePositions: [...positions].sort((a, b) => a - b),
+  };
+}
+
+/**
+ * Révèle une case. Fonction pure : renvoie le nouvel état des cases sûres et,
+ * si la grille est terminée, le gain dû (0 si une mine est touchée).
+ */
+function minesRevealStep(
+  { stakeGNF, mines, minePositions, pickedCells },
+  rawCell,
+) {
+  if (!Array.isArray(minePositions) || !Array.isArray(pickedCells)) {
+    throw new Error('Manche Mines invalide');
+  }
+  const cell = validateMinesCell(rawCell);
+  if (pickedCells.includes(cell)) {
+    throw new ApiError(
+      'cell_already_picked',
+      'Cette case est déjà révélée',
+      409,
+    );
+  }
+  if (minePositions.includes(cell)) {
+    return {
+      hitMine: true,
+      pickedCells: [...pickedCells],
+      multiplier: minesCurrentMultiplier(stakeGNF, mines, pickedCells.length),
+      payoutGNF: 0,
+      completed: true,
+      won: false,
+    };
+  }
+  const nextPicked = [...pickedCells, cell];
+  const completed = nextPicked.length >= MINES_GRID_SIZE - mines;
+  const multiplier = minesEffectiveMultiplier(
+    stakeGNF,
+    mines,
+    nextPicked.length,
+  );
+  return {
+    hitMine: false,
+    pickedCells: nextPicked,
+    multiplier,
+    payoutGNF: completed ? toPayout(stakeGNF, multiplier) : 0,
+    completed,
+    won: completed,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Plinko (12 rangées, 13 cases)
+// ---------------------------------------------------------------------------
+
+const PLINKO_ROWS = 12;
+// Chaque table est symétrique et calibrée pour un rendement d'environ 97 %.
+const PLINKO_RISKS = Object.freeze({
+  low: Object.freeze([
+    3.0, 2.0, 1.5, 1.3, 1.0, 0.9, 0.8, 0.9, 1.0, 1.3, 1.5, 2.0, 3.0,
+  ]),
+  medium: Object.freeze([
+    25, 10, 4, 2, 1.2, 0.5, 0.33, 0.5, 1.2, 2, 4, 10, 25,
+  ]),
+  high: Object.freeze([
+    160, 22, 8, 2, 0.7, 0.2, 0.2, 0.2, 0.7, 2, 8, 22, 160,
+  ]),
+});
+
+function normalizePlinkoRisk(value) {
+  const risk = value == null || value === '' ? 'medium' : String(value);
+  if (!Object.prototype.hasOwnProperty.call(PLINKO_RISKS, risk)) {
+    throw new ApiError(
+      'invalid_risk',
+      'Niveau de risque Plinko inconnu (low, medium, high)',
+    );
+  }
+  return risk;
+}
+
+/** Lâche une bille : chaque rangée dévie à gauche (0) ou à droite (1). */
+function playPlinko(body, { draw = () => randomInt(2) } = {}) {
+  const stakeGNF = toBetAmount(body?.amountGNF);
+  const risk = normalizePlinkoRisk(body?.risk);
+  const multipliers = PLINKO_RISKS[risk];
+  const path = [];
+  let bucketIndex = 0;
+  for (let row = 0; row < PLINKO_ROWS; row += 1) {
+    const step = draw();
+    if (step !== 0 && step !== 1) throw new Error('Tirage Plinko invalide');
+    path.push(step);
+    bucketIndex += step;
+  }
+  const multiplier = multipliers[bucketIndex];
+  const payoutGNF = toPayout(stakeGNF, multiplier);
+  return {
+    game: 'plinko',
+    risk,
+    rows: PLINKO_ROWS,
+    path,
+    bucketIndex,
+    multiplier,
+    multipliers: [...multipliers],
+    stakeGNF,
+    payoutGNF,
+    netGNF: payoutGNF - stakeGNF,
+    won: payoutGNF > stakeGNF,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Roue de la fortune (24 segments)
+// ---------------------------------------------------------------------------
+
+// 11 segments perdants, 6 ×1,1, 3 ×1,5, 2 ×2, 1 ×3 et 1 ×5 : RTP ≈ 96,25 %.
+const WHEEL_SEGMENTS = Object.freeze([
+  0, 1.1, 0, 1.5, 0, 2, 0, 1.1, 0, 5, 0, 1.1, 0, 1.5, 1.1, 3, 0, 1.1,
+  0, 2, 0, 1.5, 0, 1.1,
+]);
+
+function playWheel(body, { draw = () => randomInt(WHEEL_SEGMENTS.length) } = {}) {
+  const stakeGNF = toBetAmount(body?.amountGNF);
+  const index = draw();
+  if (
+    !Number.isInteger(index) ||
+    index < 0 ||
+    index >= WHEEL_SEGMENTS.length
+  ) {
+    throw new Error('Tirage roue de la fortune invalide');
+  }
+  const multiplier = WHEEL_SEGMENTS[index];
+  const payoutGNF = toPayout(stakeGNF, multiplier);
+  return {
+    game: 'wheel',
+    index,
+    segmentCount: WHEEL_SEGMENTS.length,
+    multiplier,
+    stakeGNF,
+    payoutGNF,
+    netGNF: payoutGNF - stakeGNF,
+    won: payoutGNF > stakeGNF,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Penalty Kick (6 zones de tir, 6 zones de plongeon du gardien)
+// ---------------------------------------------------------------------------
+
+// Le gardien plonge selon ces poids (somme = 100). Le multiplicateur de
+// chaque zone vise un rendement d'environ 96 % face à cette distribution.
+const PENALTY_ZONES = Object.freeze([
+  { code: 'leftLow', label: 'Bas gauche', multiplier: 1.2, keeperWeight: 20 },
+  { code: 'centerLow', label: 'Bas centre', multiplier: 1.26, keeperWeight: 24 },
+  { code: 'rightLow', label: 'Bas droit', multiplier: 1.2, keeperWeight: 20 },
+  { code: 'leftHigh', label: 'Haut gauche', multiplier: 1.09, keeperWeight: 12 },
+  { code: 'centerHigh', label: 'Haut centre', multiplier: 1.09, keeperWeight: 12 },
+  { code: 'rightHigh', label: 'Haut droit', multiplier: 1.09, keeperWeight: 12 },
+]);
+
+const PENALTY_BY_CODE = new Map(
+  PENALTY_ZONES.map((zone) => [zone.code, zone]),
+);
+const PENALTY_TOTAL_WEIGHT = PENALTY_ZONES.reduce(
+  (total, zone) => total + zone.keeperWeight,
+  0,
+);
+
+function normalizePenaltyZone(value) {
+  const zone = PENALTY_BY_CODE.get(String(value ?? ''));
+  if (!zone) {
+    throw new ApiError('invalid_zone', 'Zone de tir invalide');
+  }
+  return zone;
+}
+
+function drawKeeperZone(roll) {
+  let remaining = roll;
+  for (const zone of PENALTY_ZONES) {
+    if (remaining < zone.keeperWeight) return zone;
+    remaining -= zone.keeperWeight;
+  }
+  return PENALTY_ZONES[PENALTY_ZONES.length - 1];
+}
+
+/** Tire un penalty : but si le gardien ne plonge pas dans la même zone. */
+function playPenalty(body, { draw = () => randomInt(PENALTY_TOTAL_WEIGHT) } = {}) {
+  const stakeGNF = toBetAmount(body?.amountGNF);
+  const target = normalizePenaltyZone(body?.zone);
+  const roll = draw();
+  if (
+    !Number.isInteger(roll) ||
+    roll < 0 ||
+    roll >= PENALTY_TOTAL_WEIGHT
+  ) {
+    throw new Error('Tirage penalty invalide');
+  }
+  const keeper = drawKeeperZone(roll);
+  const saved = keeper.code === target.code;
+  const multiplier = saved ? 0 : target.multiplier;
+  const payoutGNF = toPayout(stakeGNF, multiplier);
+  return {
+    game: 'penalty',
+    zone: target.code,
+    zoneLabel: target.label,
+    keeperZone: keeper.code,
+    keeperLabel: keeper.label,
+    saved,
+    goal: !saved,
+    multiplier,
+    stakeGNF,
+    payoutGNF,
+    netGNF: payoutGNF - stakeGNF,
+    won: payoutGNF > stakeGNF,
+  };
+}
+
 /** Configuration publique : bornes et payouts. */
 function publicConfig() {
   return {
@@ -316,6 +660,26 @@ function publicConfig() {
       cherryPairMultiplier: 2,
       otherPairMultiplier: 1,
     },
+    mines: {
+      gridSize: MINES_GRID_SIZE,
+      minMines: MINES_MIN_MINES,
+      maxMines: MINES_MAX_MINES,
+      rtpPercent: MINES_RTP * 100,
+    },
+    plinko: {
+      rows: PLINKO_ROWS,
+      risks: {
+        low: [...PLINKO_RISKS.low],
+        medium: [...PLINKO_RISKS.medium],
+        high: [...PLINKO_RISKS.high],
+      },
+    },
+    wheel: {
+      segments: [...WHEEL_SEGMENTS],
+    },
+    penalty: {
+      zones: PENALTY_ZONES.map((zone) => ({ ...zone })),
+    },
   };
 }
 
@@ -326,6 +690,14 @@ module.exports = {
   MAX_ROULETTE_BETS,
   RED_NUMBERS,
   SLOT_SYMBOLS,
+  MINES_GRID_SIZE,
+  MINES_MIN_MINES,
+  MINES_MAX_MINES,
+  MINES_RTP,
+  PLINKO_ROWS,
+  PLINKO_RISKS,
+  WHEEL_SEGMENTS,
+  PENALTY_ZONES,
   toBetAmount,
   rouletteColor,
   rouletteMultiplier,
@@ -334,5 +706,21 @@ module.exports = {
   playRoulette,
   slotsMultiplier,
   playSlots,
+  minesSurvivalProbability,
+  minesRawMultiplier,
+  minesMaxMultiplier,
+  minesCurrentMultiplier,
+  minesNextMultiplier,
+  minesPayoutFor,
+  minesNextPayout,
+  drawMinePositions,
+  validateMinesCell,
+  createMinesRound,
+  minesRevealStep,
+  normalizePlinkoRisk,
+  playPlinko,
+  playWheel,
+  normalizePenaltyZone,
+  playPenalty,
   publicConfig,
 };

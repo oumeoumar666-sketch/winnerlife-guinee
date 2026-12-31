@@ -78,10 +78,13 @@ create unique index if not exists transactions_deposit_reference_unique
 -- Paris de casino. La ligne `transactions` garde le
 -- mouvement net du portefeuille ; cette table garde le détail du tirage et la
 -- clé d'idempotence pour rejouer une réponse sans jamais redébiter.
+-- Pour Mines, la manche est créée avec `details.status = 'active'` (mise
+-- débitée), puis mise à jour à chaque case révélée ; l'encaissement crédite le
+-- gain et passe le statut à `won` (ou `lost` si une mine est touchée).
 create table if not exists casino_bets (
   id                text primary key,
   user_id           text not null references users(id) on delete cascade,
-  game              text not null,           -- roulette | slots
+  game              text not null,           -- roulette | slots | mines | plinko | wheel | penalty
   stake_gnf         bigint not null check (stake_gnf > 0),
   payout_gnf        bigint not null default 0 check (payout_gnf >= 0),
   net_gnf           bigint not null,

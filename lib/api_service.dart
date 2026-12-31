@@ -507,6 +507,89 @@ class ApiService {
     }, idempotencyKey: idempotencyKey);
   }
 
+  /// Lâche une bille dans la grille Plinko. Le chemin, la case et le gain
+  /// sont tirés et calculés côté serveur.
+  static Future<Map<String, dynamic>> dropPlinko({
+    required int amountGNF,
+    required String risk,
+    String? idempotencyKey,
+  }) {
+    return _post('/casino/plinko/drop', {
+      'amountGNF': amountGNF,
+      'risk': risk,
+    }, idempotencyKey: idempotencyKey);
+  }
+
+  /// Tourne la roue de la fortune. L'index du segment gagnant vient du serveur.
+  static Future<Map<String, dynamic>> spinWheel({
+    required int amountGNF,
+    String? idempotencyKey,
+  }) {
+    return _post('/casino/wheel/spin', {
+      'amountGNF': amountGNF,
+    }, idempotencyKey: idempotencyKey);
+  }
+
+  /// Tire un penalty dans la zone choisie. Le plongeon du gardien est décidé
+  /// par le serveur.
+  static Future<Map<String, dynamic>> kickPenalty({
+    required int amountGNF,
+    required String zone,
+    String? idempotencyKey,
+  }) {
+    return _post('/casino/penalty/kick', {
+      'amountGNF': amountGNF,
+      'zone': zone,
+    }, idempotencyKey: idempotencyKey);
+  }
+
+  /// Manche de Mines en cours, ou `round: null` s'il n'y en a pas.
+  static Future<Map<String, dynamic>> fetchActiveMinesRound() async {
+    if (!isAuthenticated) {
+      return const {
+        'success': false,
+        'error': 'Vous n\'êtes pas connecté.',
+      };
+    }
+    return _get('/casino/mines/active');
+  }
+
+  /// Ouvre une manche de Mines : la mise est débitée et les mines sont
+  /// placées côté serveur, sans jamais être envoyées au client.
+  static Future<Map<String, dynamic>> startMines({
+    required int amountGNF,
+    required int mines,
+    String? idempotencyKey,
+  }) {
+    return _post('/casino/mines/start', {
+      'amountGNF': amountGNF,
+      'mines': mines,
+    }, idempotencyKey: idempotencyKey);
+  }
+
+  /// Révèle une case de la manche en cours. Le serveur seul connaît le contenu
+  /// de la case et met à jour le multiplicateur ou clôt la manche.
+  static Future<Map<String, dynamic>> revealMinesCell({
+    required String roundId,
+    required int cell,
+    String? idempotencyKey,
+  }) {
+    return _post('/casino/mines/reveal', {
+      'roundId': roundId,
+      'cell': cell,
+    }, idempotencyKey: idempotencyKey);
+  }
+
+  /// Encaisse le gain courant de la manche de Mines.
+  static Future<Map<String, dynamic>> cashoutMines({
+    required String roundId,
+    String? idempotencyKey,
+  }) {
+    return _post('/casino/mines/cashout', {
+      'roundId': roundId,
+    }, idempotencyKey: idempotencyKey);
+  }
+
   /// État courant d'Aviator : manche, multiplicateur, historique et pari du
   /// joueur. L'heure serveur permet d'interpoler l'affichage sans décider du
   /// crash côté client.

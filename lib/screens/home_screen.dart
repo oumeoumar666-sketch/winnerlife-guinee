@@ -176,6 +176,22 @@ class _HomeScreenState extends State<HomeScreen> {
     Navigator.pushNamed(context, AppRoutes.aviator);
   }
 
+  void _openMines() {
+    Navigator.pushNamed(context, AppRoutes.mines);
+  }
+
+  void _openPlinko() {
+    Navigator.pushNamed(context, AppRoutes.plinko);
+  }
+
+  void _openWheel() {
+    Navigator.pushNamed(context, AppRoutes.wheel);
+  }
+
+  void _openPenalty() {
+    Navigator.pushNamed(context, AppRoutes.penalty);
+  }
+
   void _openFootball() {
     Navigator.pushNamed(context, AppRoutes.football);
   }
@@ -191,6 +207,14 @@ class _HomeScreenState extends State<HomeScreen> {
         _openAviator();
       case 'slots':
         _openSlots();
+      case 'mines':
+        _openMines();
+      case 'plinko':
+        _openPlinko();
+      case 'wheel':
+        _openWheel();
+      case 'penalty':
+        _openPenalty();
       case 'football':
         _openFootball();
     }

@@ -19,6 +19,10 @@ class AppRoutes {
   static const String roulette = '/games/roulette';
   static const String slots = '/games/slots';
   static const String aviator = '/games/aviator';
+  static const String mines = '/games/mines';
+  static const String plinko = '/games/plinko';
+  static const String wheel = '/games/wheel';
+  static const String penalty = '/games/penalty';
   static const String football = '/games/football';
   static const String gdevelop = '/games/gdevelop';
 }

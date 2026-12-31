@@ -31,10 +31,12 @@ football et parties d'échecs arbitrées côté serveur.
   production ;
 - **historique et classement** : parties archivées sans exposer l'état complet,
   statistiques personnelles et classement (3 points par victoire, 1 par nulle) ;
-- **casino** : roulette européenne, machine à sous à trois rouleaux et
-  Aviator (crash). Le tirage utilise `crypto.randomInt` ou un HMAC scellé, les
-  paiements sont calculés côté serveur, chaque pari exige une clé d'idempotence
-  et produit un unique mouvement atomique `casino_bet`.
+- **casino** : roulette européenne, machine à sous à trois rouleaux, Aviator
+  (crash), Mines, Plinko, Roue de la fortune et Penalty Kick. Le tirage utilise
+  `crypto.randomInt` ou un HMAC scellé, les paiements sont calculés côté
+  serveur, chaque pari exige une clé d'idempotence et produit un unique
+  mouvement atomique `casino_bet`. Les manches Mines sont persistées côté
+  serveur (`startMinesRound`, `getActiveMinesRound`, `mutateCasinoBet`).
 - **Aviator autoritaire** : le point de crash est tiré à l'ouverture de la
   manche, son empreinte SHA-256 est publiée, puis la graine est révélée après le
   crash. Le joueur encaisse manuellement ou via une cible automatique ; un
@@ -52,16 +54,19 @@ football et parties d'échecs arbitrées côté serveur.
   administrateur ;
 - **pilotage de l'application joueur** : réglages globaux dans la table
   `app_settings` (ligne unique `default`) : maintenance avec message
-  personnalisé, annonce d'accueil et activation individuelle des six jeux
-  (`chess`, `roulette`, `slots`, `aviator`, `football`, `tournaments`). En
+  personnalisé, annonce d'accueil et activation individuelle des dix jeux
+  (`chess`, `roulette`, `slots`, `aviator`, `football`, `tournaments`, `mines`,
+  `plinko`, `wheel`, `penalty`). En
   maintenance, toutes les routes répondent `503 maintenance` sauf les routes
   publiques de configuration (`/api/auth/config`, `/api/settings/public`,
   `/api/stats/public`, `/api/payments/config`, `/api/football/config`,
   `/api/casino/config`), la
   santé (`GET /api/health`) et l'administration (`/api/admin/...`). Un jeu
   désactivé refuse les prises de jeu concernées par `403 game_disabled`
-  (roulette, slots, Aviator à la prise de pari uniquement, football, tournois,
-  échecs) ;
+  (roulette, slots, Aviator à la prise de pari uniquement, Mines à l'ouverture
+  d'une nouvelle manche uniquement — révéler et encaisser une manche en cours
+  restent autorisés —, Plinko, Roue de la fortune, Penalty Kick, football,
+  tournois, échecs) ;
 
 **Pas encore fait — à traiter avant d'encaisser de l'argent réel :**
 
@@ -491,6 +496,13 @@ Idempotence : en-tête `Idempotency-Key: <chaîne unique par action>`.
 | `GET` | `/api/casino/aviator/state` | Manche, multiplicateur, graine et pari du joueur. |
 | `POST` | `/api/casino/aviator/bet` | Engage une mise sur la manche en attente. |
 | `POST` | `/api/casino/aviator/cashout` | Encaisse au multiplicateur courant. |
+| `POST` | `/api/casino/plinko/drop` | Lâche une bille : `{ amountGNF, risk? }` (`low`, `medium`, `high`) + `Idempotency-Key` ; renvoie le chemin serveur et le multiplicateur de la case. |
+| `POST` | `/api/casino/wheel/spin` | Tour de roue de la fortune : `{ amountGNF }` + `Idempotency-Key` ; renvoie l'index du segment et le multiplicateur. |
+| `POST` | `/api/casino/penalty/kick` | Penalty : `{ amountGNF, zone }` + `Idempotency-Key` ; renvoie la zone du gardien, l'arrêt ou le but et le gain. |
+| `GET` | `/api/casino/mines/active` | Manche Mines en cours du joueur (`round` ou `null`) et solde. |
+| `POST` | `/api/casino/mines/start` | Ouvre une manche Mines : `{ amountGNF, mines? }` + `Idempotency-Key` ; tire les positions des mines côté serveur. |
+| `POST` | `/api/casino/mines/reveal` | Révèle une case : `{ roundId, cell }` + `Idempotency-Key` ; met à jour la manche (case sûre, mine perdue ou grille complétée). |
+| `POST` | `/api/casino/mines/cashout` | Encaisse une manche Mines en cours : `{ roundId }` ; crédite le gain courant. |
 | `GET` | `/api/football/config` | Bornes de mise, marchés et sélections football, limites des combinés (`comboMinLegs`, `comboMaxLegs`, `maxComboOdds`). |
 | `GET` | `/api/football/matches` | Matchs publics (`status=upcoming\|open\|closed\|live\|settled\|cancelled\|all`, `limit`). `upcoming` regroupe `open` et `closed` ; `settled` ne renvoie que les matchs réglés depuis moins de 24 h (retirés automatiquement de « Terminés » au-delà). Chaque match expose `live`, `source`, `externalId`, `aiManaged`. |
 | `GET` | `/api/football/matches/:id` | Fiche d'un match (cotes, statut, score, issue). |
@@ -517,6 +529,39 @@ Idempotence : en-tête `Idempotency-Key: <chaîne unique par action>`.
 
 Les routes `/api/games/...` exigent un jeton : aucune action de jeu n'est
 accordée à un client non identifié.
+
+### Casino : Mines, Plinko, Roue de la fortune, Penalty Kick
+
+Moteurs dans `src/casino.js` (`publicConfig()` expose `mines`, `plinko`,
+`wheel`, `penalty`), bornes communes 100 à 500 000 GNF, gain plafonné à
+100 000 000 GNF, tirages par `crypto.randomInt` :
+
+- **Mines** : grille 5×5, 1 à 24 mines (3 par défaut), positions tirées par
+  Fisher-Yates côté serveur et jamais exposées avant la fin de la manche
+  (`minePositions` n'est renvoyé qu'après une perte). Multiplicateur progressif
+  `floor(0,97 / P(k cases sûres) × 100) / 100` (minimum 1,01), encaissable à
+  tout moment ; révéler la 25ᵉ case sûre (grille complète) encaisse
+  automatiquement. Une seule manche active par joueur (`active_round_exists`,
+  409). `Idempotency-Key` obligatoire sur `start`, `reveal` et `cashout` :
+  rejouer un `reveal` avec la même clé renvoie la réponse initiale
+  (`duplicated: true`) sans re-tirer la case. Erreurs : `round_not_found`
+  (404), `round_not_active` / `round_lost` (409), `no_picks` (400),
+  `cell_already_picked` (409), `invalid_cell` / `invalid_mines` / `invalid_bet`
+  (400). `reveal` et `cashout` restent accessibles même si le jeu est coupé
+  dans Gestion ; seul `start` est bloqué (`game_disabled`).
+- **Plinko** : 12 rangées, 13 cases, chemins gauche/droite tirés par le
+  serveur ; tables de multiplicateurs `low`, `medium` (défaut) et `high`
+  calibrées pour environ 97 % de retour.
+- **Roue de la fortune** : 24 segments (11 ×0, 6 ×1,1, 3 ×1,5, 2 ×2, 1 ×3,
+  1 ×5), soit environ 96,25 % de retour ; le serveur renvoie l'index du
+  segment.
+- **Penalty Kick** : 6 zones (`leftLow`, `centerLow`, `rightLow`, `leftHigh`,
+  `centerHigh`, `rightHigh`), plongée du gardien tirée selon les poids 20, 24,
+  20, 12, 12, 12 ; gain si la zone du gardien diffère de celle du tir
+  (multiplicateurs 1,09 à 1,26, environ 96 % de retour).
+
+Chaque pari est réglé dans un mouvement atomique `casino_bet` (débit et crédit
+compris) et renvoie `newBalanceGNF`, `transaction` et `duplicated`.
 
 ### Paris sportifs football
 

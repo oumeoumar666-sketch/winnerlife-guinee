@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../theme/app_theme.dart';
@@ -22,6 +24,10 @@ class GameCoverArt extends StatelessWidget {
   Widget build(BuildContext context) {
     final painter = switch (gameId) {
       'aviator' => const _AviatorCoverPainter(),
+      'mines' => const _MinesCoverPainter(),
+      'plinko' => const _PlinkoCoverPainter(),
+      'wheel' => const _WheelCoverPainter(),
+      'penalty' => const _PenaltyCoverPainter(),
       _ => null,
     };
 
@@ -329,4 +335,443 @@ class _AviatorCoverPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _AviatorCoverPainter oldDelegate) => false;
+}
+
+/// Grille de Mines : cases cachées, diamants révélés et une mine explosive.
+class _MinesCoverPainter extends CustomPainter {
+  const _MinesCoverPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final rect = Offset.zero & size;
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF160C1E), Color(0xFF2A1026), Color(0xFF0B0F1C)],
+        ).createShader(rect),
+    );
+    final glowCenter = Offset(w * 0.82, h * 0.14);
+    canvas.drawCircle(
+      glowCenter,
+      h * 0.38,
+      Paint()
+        ..shader = const RadialGradient(
+          colors: [Color(0x44FF6B81), Color(0x00FF6B81)],
+        ).createShader(Rect.fromCircle(center: glowCenter, radius: h * 0.38)),
+    );
+
+    final side = math.min(w, h) * 0.74;
+    final tile = side / 5;
+    final gap = tile * 0.13;
+    final left = (w - side) / 2;
+    final top = (h - side) / 2 + h * 0.015;
+    const revealed = {6, 12, 18, 23};
+    const mineIndex = 17;
+
+    for (var index = 0; index < 25; index += 1) {
+      final row = index ~/ 5;
+      final col = index % 5;
+      final tileRect = Rect.fromLTWH(
+        left + col * tile + gap / 2,
+        top + row * tile + gap / 2,
+        tile - gap,
+        tile - gap,
+      );
+      final rrect = RRect.fromRectAndRadius(
+        tileRect,
+        Radius.circular(tile * 0.16),
+      );
+      if (index == mineIndex) {
+        canvas.drawRRect(rrect, Paint()..color = const Color(0xFF5A1622));
+        canvas.drawRRect(
+          rrect,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.4
+            ..color = const Color(0xFFFF6B81),
+        );
+        final center = tileRect.center;
+        final radius = tile * 0.2;
+        final spike = Paint()
+          ..color = const Color(0xFFFFC857)
+          ..strokeWidth = 1.8
+          ..strokeCap = StrokeCap.round;
+        for (var k = 0; k < 8; k += 1) {
+          final angle = k * math.pi / 4;
+          final direction = Offset(math.cos(angle), math.sin(angle));
+          canvas.drawLine(
+            center + direction * radius * 0.8,
+            center + direction * radius * 1.45,
+            spike,
+          );
+        }
+        canvas.drawCircle(center, radius, Paint()..color = const Color(0xFF2B1A24));
+        canvas.drawCircle(
+          center - Offset(radius * 0.3, radius * 0.3),
+          radius * 0.26,
+          Paint()..color = Colors.white.withValues(alpha: 0.65),
+        );
+      } else if (revealed.contains(index)) {
+        canvas.drawRRect(rrect, Paint()..color = const Color(0xFF143D3A));
+        canvas.drawRRect(
+          rrect,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.2
+            ..color = const Color(0xFF4DD0C1),
+        );
+        final center = tileRect.center;
+        final radius = tile * 0.22;
+        final diamond = Path()
+          ..moveTo(center.dx, center.dy - radius)
+          ..lineTo(center.dx + radius * 0.82, center.dy)
+          ..lineTo(center.dx, center.dy + radius)
+          ..lineTo(center.dx - radius * 0.82, center.dy)
+          ..close();
+        canvas.drawPath(diamond, Paint()..color = const Color(0xFF6EF3E2));
+        final shine = Path()
+          ..moveTo(center.dx, center.dy - radius)
+          ..lineTo(center.dx + radius * 0.82, center.dy)
+          ..lineTo(center.dx, center.dy - radius * 0.1)
+          ..close();
+        canvas.drawPath(shine, Paint()..color = Colors.white.withValues(alpha: 0.5));
+      } else {
+        canvas.drawRRect(rrect, Paint()..color = const Color(0xFF221830));
+        canvas.drawRRect(
+          rrect,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1
+            ..color = const Color(0x40FFFFFF),
+        );
+        canvas.drawCircle(
+          tileRect.center,
+          tile * 0.065,
+          Paint()..color = const Color(0x66FF9AA8),
+        );
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _MinesCoverPainter oldDelegate) => false;
+}
+
+/// Planche de Plinko : pyramide de picots, bille lumineuse et cases multicolores.
+class _PlinkoCoverPainter extends CustomPainter {
+  const _PlinkoCoverPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final rect = Offset.zero & size;
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color(0xFF06202A), Color(0xFF0B3B46), Color(0xFF081421)],
+        ).createShader(rect),
+    );
+    final halo = Offset(w * 0.5, h * 0.1);
+    canvas.drawCircle(
+      halo,
+      h * 0.55,
+      Paint()
+        ..shader = const RadialGradient(
+          colors: [Color(0x4466F0FF), Color(0x0066F0FF)],
+        ).createShader(Rect.fromCircle(center: halo, radius: h * 0.55)),
+    );
+
+    final stepX = w * 0.095;
+    final pegPaint = Paint()..color = const Color(0xFFB7F5FF);
+    final pegGlow = Paint()..color = const Color(0x3366F0FF);
+    for (var row = 0; row < 6; row += 1) {
+      final y = h * 0.17 + row * h * 0.102;
+      for (var j = 0; j <= row; j += 1) {
+        final x = w * 0.5 + (j - row / 2) * stepX;
+        canvas.drawCircle(Offset(x, y), 5.5, pegGlow);
+        canvas.drawCircle(Offset(x, y), 2.4, pegPaint);
+      }
+    }
+
+    // Cases de score en bas.
+    const bucketColors = [
+      Color(0xFFE85D75),
+      Color(0xFFB388FF),
+      Color(0xFF4DD0E1),
+      Color(0xFFFFD166),
+      Color(0xFF4DD0E1),
+      Color(0xFFB388FF),
+      Color(0xFFE85D75),
+    ];
+    final bucketWidth = w * 0.105;
+    final bucketTop = h * 0.82;
+    final bucketHeight = h * 0.105;
+    final totalWidth = bucketColors.length * bucketWidth + (bucketColors.length - 1) * 3;
+    var bucketLeft = (w - totalWidth) / 2;
+    for (final color in bucketColors) {
+      final r = RRect.fromRectAndRadius(
+        Rect.fromLTWH(bucketLeft, bucketTop, bucketWidth, bucketHeight),
+        const Radius.circular(4),
+      );
+      canvas.drawRRect(r, Paint()..color = color.withValues(alpha: 0.9));
+      canvas.drawRRect(
+        r,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1
+          ..color = Colors.white.withValues(alpha: 0.35),
+      );
+      bucketLeft += bucketWidth + 3;
+    }
+
+    // Bille et traînée.
+    final ball = Offset(w * 0.5 + stepX * 1.1, h * 0.5);
+    final trail = Path()
+      ..moveTo(w * 0.5 + stepX * 0.2, h * 0.32)
+      ..quadraticBezierTo(w * 0.5 + stepX * 0.2, h * 0.44, ball.dx, ball.dy);
+    canvas.drawPath(
+      trail,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3
+        ..strokeCap = StrokeCap.round
+        ..color = const Color(0x88FFD166),
+    );
+    canvas.drawCircle(ball, 13, Paint()..color = const Color(0x33FFD166));
+    canvas.drawCircle(ball, 7, Paint()..color = const Color(0xFFFFE29A));
+    canvas.drawCircle(
+      ball - const Offset(2, 2),
+      2.4,
+      Paint()..color = Colors.white.withValues(alpha: 0.9),
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _PlinkoCoverPainter oldDelegate) => false;
+}
+
+/// Roue de la fortune : 24 segments colorés, moyeu doré et pointeur.
+class _WheelCoverPainter extends CustomPainter {
+  const _WheelCoverPainter();
+
+  static const List<Color> _palette = [
+    Color(0xFF3A2B55),
+    Color(0xFF1F8A8A),
+    Color(0xFF3A2B55),
+    Color(0xFF3D6FD6),
+    Color(0xFF3A2B55),
+    Color(0xFF8E4FD8),
+    Color(0xFF3A2B55),
+    Color(0xFF1F8A8A),
+    Color(0xFF3A2B55),
+    Color(0xFFFFC857),
+    Color(0xFF3A2B55),
+    Color(0xFF1F8A8A),
+    Color(0xFF3A2B55),
+    Color(0xFF3D6FD6),
+    Color(0xFF1F8A8A),
+    Color(0xFFE8792E),
+    Color(0xFF3A2B55),
+    Color(0xFF1F8A8A),
+    Color(0xFF3A2B55),
+    Color(0xFF8E4FD8),
+    Color(0xFF3A2B55),
+    Color(0xFF3D6FD6),
+    Color(0xFF3A2B55),
+    Color(0xFF1F8A8A),
+  ];
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final rect = Offset.zero & size;
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF170B2E), Color(0xFF2B1450), Color(0xFF0E0819)],
+        ).createShader(rect),
+    );
+    final center = Offset(w * 0.5, h * 0.54);
+    final radius = math.min(w, h) * 0.37;
+    final glowRadius = radius * 1.5;
+    canvas.drawCircle(
+      center,
+      glowRadius,
+      Paint()
+        ..shader = const RadialGradient(
+          colors: [Color(0x55FFB74D), Color(0x00FFB74D)],
+        ).createShader(Rect.fromCircle(center: center, radius: glowRadius)),
+    );
+
+    final wheelRect = Rect.fromCircle(center: center, radius: radius);
+    const sector = 2 * math.pi / 24;
+    final start = -math.pi / 2;
+    for (var index = 0; index < 24; index += 1) {
+      canvas.drawArc(
+        wheelRect,
+        start + index * sector,
+        sector + 0.01,
+        true,
+        Paint()..color = _palette[index],
+      );
+    }
+    canvas.drawCircle(
+      center,
+      radius,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 4
+        ..color = const Color(0xFFFFD166),
+    );
+    canvas.drawCircle(
+      center,
+      radius * 0.64,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.4
+        ..color = Colors.white.withValues(alpha: 0.25),
+    );
+
+    // Moyeu central.
+    canvas.drawCircle(center, radius * 0.24, Paint()..color = const Color(0xFF1B102E));
+    canvas.drawCircle(
+      center,
+      radius * 0.24,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2
+        ..color = const Color(0xFFFFD166),
+    );
+    canvas.drawCircle(center, radius * 0.09, Paint()..color = const Color(0xFFFFD166));
+
+    // Pointeur en haut de la roue.
+    final pointer = Path()
+      ..moveTo(w * 0.5, center.dy - radius - 4)
+      ..lineTo(w * 0.5 - 7, center.dy - radius - 19)
+      ..lineTo(w * 0.5 + 7, center.dy - radius - 19)
+      ..close();
+    canvas.drawPath(pointer, Paint()..color = const Color(0xFFFFE29A));
+  }
+
+  @override
+  bool shouldRepaint(covariant _WheelCoverPainter oldDelegate) => false;
+}
+
+/// Penalty Kick : but, filet, gardien et ballon sous les projecteurs.
+class _PenaltyCoverPainter extends CustomPainter {
+  const _PenaltyCoverPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final rect = Offset.zero & size;
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color(0xFF082018), Color(0xFF115232), Color(0xFF071A12)],
+        ).createShader(rect),
+    );
+    final light = Offset(w * 0.5, h * 0.05);
+    canvas.drawCircle(
+      light,
+      h * 0.8,
+      Paint()
+        ..shader = const RadialGradient(
+          colors: [Color(0x3359F2A5), Color(0x0059F2A5)],
+        ).createShader(Rect.fromCircle(center: light, radius: h * 0.8)),
+    );
+
+    // But et filet.
+    final goal = Rect.fromLTRB(w * 0.14, h * 0.2, w * 0.86, h * 0.68);
+    final netPaint = Paint()
+      ..color = Colors.white.withValues(alpha: 0.2)
+      ..strokeWidth = 1;
+    for (var i = 1; i < 10; i += 1) {
+      final x = goal.left + goal.width * i / 10;
+      canvas.drawLine(Offset(x, goal.top), Offset(x, goal.bottom), netPaint);
+    }
+    for (var i = 1; i < 6; i += 1) {
+      final y = goal.top + goal.height * i / 6;
+      canvas.drawLine(Offset(goal.left, y), Offset(goal.right, y), netPaint);
+    }
+    final postPaint = Paint()
+      ..color = Colors.white
+      ..strokeWidth = 4
+      ..strokeCap = StrokeCap.round;
+    canvas.drawLine(goal.topLeft, goal.topRight, postPaint);
+    canvas.drawLine(goal.topLeft, goal.bottomLeft, postPaint);
+    canvas.drawLine(goal.topRight, goal.bottomRight, postPaint);
+
+    // Ligne de but et point de penalty.
+    canvas.drawLine(
+      Offset(0, goal.bottom),
+      Offset(w, goal.bottom),
+      Paint()
+        ..color = Colors.white.withValues(alpha: 0.55)
+        ..strokeWidth = 2,
+    );
+    canvas.drawCircle(
+      Offset(w * 0.5, h * 0.88),
+      h * 0.018,
+      Paint()..color = Colors.white.withValues(alpha: 0.85),
+    );
+
+    // Gardien (maillot jaune) au centre du but.
+    final keeper = Offset(w * 0.5, goal.center.dy + goal.height * 0.06);
+    final kit = Paint()..color = const Color(0xFFFFD166);
+    final skin = Paint()..color = const Color(0xFF8D5524);
+    final arm = Paint()
+      ..color = const Color(0xFFFFD166)
+      ..strokeWidth = 4
+      ..strokeCap = StrokeCap.round;
+    canvas.drawLine(keeper + Offset(-7, -2), keeper + Offset(-20, -17), arm);
+    canvas.drawLine(keeper + Offset(7, -2), keeper + Offset(20, -17), arm);
+    canvas.drawCircle(keeper + Offset(-21, -18), 4, Paint()..color = Colors.white);
+    canvas.drawCircle(keeper + Offset(21, -18), 4, Paint()..color = Colors.white);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromCenter(center: keeper + const Offset(0, 6), width: 17, height: 24),
+        const Radius.circular(6),
+      ),
+      kit,
+    );
+    canvas.drawCircle(keeper + const Offset(0, -13), 6, skin);
+
+    // Ballon et trajectoire.
+    final ball = Offset(w * 0.28, h * 0.82);
+    final flight = Path()
+      ..moveTo(ball.dx + 8, ball.dy - 8)
+      ..quadraticBezierTo(w * 0.46, h * 0.62, w * 0.56, h * 0.48);
+    canvas.drawPath(
+      flight,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.2
+        ..strokeCap = StrokeCap.round
+        ..color = Colors.white.withValues(alpha: 0.55),
+    );
+    canvas.drawCircle(ball, 10, Paint()..color = Colors.white);
+    canvas.drawCircle(ball, 10, Paint()..style = PaintingStyle.stroke..strokeWidth = 1.4..color = const Color(0x33000000));
+    canvas.drawCircle(ball, 3.4, Paint()..color = const Color(0xFF1B1B1B));
+  }
+
+  @override
+  bool shouldRepaint(covariant _PenaltyCoverPainter oldDelegate) => false;
 }

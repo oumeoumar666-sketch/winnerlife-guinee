@@ -34,8 +34,9 @@ Application Flutter de jeux multijoueur et de tournois en francs guinéens
   d'idempotence), avec écriture `entry_fee` dans le journal `transactions` ;
 - partie d'échecs en ligne arbitrée côté serveur (Socket.IO) : coups, roque,
   prise en passant, promotion, échec et mat et nulles validés par le serveur ;
-- casino en GNF : roulette européenne, machine à sous à trois rouleaux et
-  Aviator (crash), tirages et paiements calculés côté serveur ;
+- casino en GNF : roulette européenne, machine à sous à trois rouleaux,
+  Aviator (crash), Mines, Plinko, Roue de la fortune et Penalty Kick, tirages
+  et paiements calculés côté serveur ;
 - Aviator en temps réel (Socket.IO) : manche, multiplicateur et paris des
   joueurs diffusés en direct, encaissement automatique personnalisé, mise
   automatique à chaque manche et historique des crashs, avec secours HTTP ;
@@ -52,8 +53,9 @@ Application Flutter de jeux multijoueur et de tournois en francs guinéens
   d'échecs se jouent dans le jeu Échecs ; aucun espace administrateur dans
   l'application joueur, la gestion reste dans le client séparé
   `StudioProjects/gestion` ;
-- interface « Nuit d'Or » : fond nocturne, accents dorés et quatre univers
-  illustrés (roulette, échecs, Aviator, machine à sous) ; l'accueil lit
+- interface « Nuit d'Or » : fond nocturne, accents dorés et huit univers
+  illustrés (roulette, échecs, Aviator, machine à sous, Mines, Plinko, Roue de
+  la fortune, Penalty Kick) ; l'accueil lit
   `/api/settings/public` et s'adapte aux décisions de Gestion WinnerLife :
   écran de maintenance avec message et bouton « Réessayer », bandeau
   d'annonce, jeux désactivés masqués (y compris les raccourcis et bandeaux
@@ -97,7 +99,7 @@ lib/
 │   ├── profile_screen.dart
 │   └── settings_screen.dart
 ├── game/                      # moteurs et plateaux (échecs en ligne)
-├── casino/                    # roulette, machine à sous, Aviator
+├── casino/                    # roulette, machine à sous, Aviator, Mines, Plinko, Roue, Penalty
 ├── football/                  # paris sportifs : liste, fiche match, modèles
 ├── theme/app_theme.dart       # palette « Nuit d'Or » et thème Material 3
 ├── widgets/                   # cartes d'univers, preuve sociale, dialogues, badges
@@ -281,8 +283,8 @@ Confort de jeu :
 
 ## Casino
 
-Les trois écrans de casino utilisent les routes suivantes, toutes protégées
-par le jeton de session :
+Les écrans de casino utilisent les routes suivantes, toutes protégées par le
+jeton de session :
 
 | Jeu | Route | Corps |
 | --- | --- | --- |
@@ -291,8 +293,16 @@ par le jeton de session :
 | Aviator — état | `GET /api/casino/aviator/state` | — |
 | Aviator — mise | `POST /api/casino/aviator/bet` | `{ amountGNF, autoCashout? }` |
 | Aviator — encaissement | `POST /api/casino/aviator/cashout` | — |
+| Plinko | `POST /api/casino/plinko/drop` | `{ amountGNF, risk? }` (`low`, `medium` par défaut, ou `high`) |
+| Roue de la fortune | `POST /api/casino/wheel/spin` | `{ amountGNF }` |
+| Penalty Kick | `POST /api/casino/penalty/kick` | `{ amountGNF, zone }` (`leftLow`, `centerLow`, `rightLow`, `leftHigh`, `centerHigh`, `rightHigh`) |
+| Mines — manche active | `GET /api/casino/mines/active` | — |
+| Mines — nouvelle manche | `POST /api/casino/mines/start` | `{ amountGNF, mines? }` (1 à 24 mines, 3 par défaut) |
+| Mines — révéler une case | `POST /api/casino/mines/reveal` | `{ roundId, cell }` (case 0 à 24) |
+| Mines — encaisser | `POST /api/casino/mines/cashout` | `{ roundId }` |
 
-`GET /api/casino/config` expose les bornes de mise et les tables de gains.
+`GET /api/casino/config` expose les bornes de mise et les tables de gains
+(`mines`, `plinko`, `wheel`, `penalty`).
 
 L'écran **Roulette** reproduit une table européenne complète façon casino en
 ligne : roue animée avec bille, tapis 0–36, chances simples (Rouge, Noir, Pair,
@@ -303,6 +313,29 @@ serveur effectue un seul tirage et règle tous les paris du tour dans un même
 mouvement de portefeuille. Un numéro plein paie ×36, une douzaine ou une
 colonne ×3, les chances simples ×2 ; le 0 (vert) fait perdre les paris
 extérieurs. La mise totale d'un tour est plafonnée à 500 000 GNF.
+
+**Mines** se joue sur une grille de 25 cases : le joueur choisit le nombre de
+mines (1 à 24, 3 par défaut) puis révèle les cases une à une. Chaque case sûre
+augmente le multiplicateur (environ 97 % de retour), que le joueur peut
+encaisser à tout moment ; toucher une mine perd la manche. La manche est
+persistée côté serveur (`GET /api/casino/mines/active` la restitue à la
+reconnexion) ; révéler et encaisser restent possibles même si l'administration
+coupe Mines, pour qu'une manche déjà payée puisse toujours être soldée.
+
+**Plinko** lâche une bille sur 12 rangées (13 cases) : le serveur tire le
+chemin complet (gauche/droite à chaque rangée), l'application ne fait
+qu'animer la chute. Trois tables de multiplicateurs — faible, moyenne
+(par défaut) et élevée — visent environ 97 % de retour.
+
+**Roue de la fortune** compte 24 segments (11 ×0, 6 ×1,1, 3 ×1,5, 2 ×2,
+1 ×3 et 1 ×5, soit environ 96,25 % de retour) ; le serveur tire l'index du
+segment et l'application fait tourner la roue jusqu'à cette position.
+
+**Penalty Kick** oppose le tir du joueur à la plongée du gardien sur 6 zones
+(bas gauche, bas centre, bas droit, haut gauche, haut centre, haut droit) :
+le gardien plonge selon des poids serveur (20, 24, 20, 12, 12, 12) et le
+multiplicateur de la zone tirée (1,09 à 1,26) n'est versé que si le gardien
+n'est pas sur la même zone (environ 96 % de retour).
 
 Règles communes :
 
@@ -319,7 +352,9 @@ Règles communes :
   les paris réglés ensemble) ou par pari, débit et crédit compris, dans une
   transaction atomique (mémoire ou PostgreSQL) ;
 - la roulette est européenne (un seul zéro), la machine à sous a un RTP
-  théorique d'environ 96,7 % et Aviator une marge maison de 3 %.
+  théorique d'environ 96,7 %, Aviator une marge maison de 3 %, Mines et Plinko
+  un retour d'environ 97 %, la Roue de la fortune d'environ 96,25 % et Penalty
+  Kick d'environ 96 %.
 
 ### Aviator en temps réel
 

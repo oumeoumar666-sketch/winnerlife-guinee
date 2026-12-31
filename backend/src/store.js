@@ -135,6 +135,10 @@ const PUBLIC_CASINO_LABELS = {
   roulette: 'Roulette',
   slots: 'Machine à sous',
   aviator: 'Aviator',
+  mines: 'Mines',
+  plinko: 'Plinko',
+  wheel: 'Roue de la fortune',
+  penalty: 'Penalty Kick',
 };
 
 /**
@@ -202,6 +206,10 @@ const APP_GAME_KEYS = Object.freeze([
   'roulette',
   'slots',
   'aviator',
+  'mines',
+  'plinko',
+  'wheel',
+  'penalty',
   'football',
   'tournaments',
 ]);
@@ -1781,6 +1789,180 @@ class MemoryStore {
     };
     this.casinoBets.set(`${userId}:${key}`, bet);
     return { bet, transaction, balanceGNF: balanceAfterGNF, duplicated: false };
+  }
+
+  /**
+   * Ouvre une manche de Mines : débite la mise, journalise le débit et garde
+   * l'état de la grille (positions des mines incluses, jamais renvoyées au
+   * client avant la fin de la manche). Une seule manche active par joueur.
+   */
+  async startMinesRound({ userId, amountGNF, details, idempotencyKey }) {
+    const stakeGNF = toGnf(amountGNF);
+    const key = normalizeIdempotencyKey(idempotencyKey);
+    this._requireUser(userId);
+
+    const existing = this.casinoBets.get(`${userId}:${key}`);
+    if (existing) {
+      return {
+        bet: existing,
+        transaction: this.transactions.get(existing.transactionId),
+        balanceGNF: existing.balanceAfterGNF,
+        duplicated: true,
+      };
+    }
+
+    for (const bet of this.casinoBets.values()) {
+      if (
+        bet.userId === userId &&
+        bet.game === 'mines' &&
+        bet.details?.status === 'active'
+      ) {
+        throw new ApiError(
+          'active_round_exists',
+          'Une manche de Mines est déjà en cours',
+          409,
+        );
+      }
+    }
+
+    const balance = this.wallets.get(userId) ?? 0;
+    if (balance < stakeGNF) {
+      throw new ApiError('insufficient_funds', 'Solde insuffisant');
+    }
+
+    const balanceAfterGNF = balance - stakeGNF;
+    this.wallets.set(userId, balanceAfterGNF);
+
+    const now = new Date(this.clock());
+    const transaction = {
+      id: newId('tx'),
+      userId,
+      kind: 'casino_bet',
+      amountGNF: -stakeGNF,
+      status: 'completed',
+      operator: null,
+      phoneNumber: null,
+      reference: 'mines',
+      idempotencyKey: key,
+      createdAt: now,
+      settledAt: now,
+    };
+    this.transactions.set(transaction.id, transaction);
+
+    const bet = {
+      id: newId('bet'),
+      userId,
+      game: 'mines',
+      stakeGNF,
+      payoutGNF: 0,
+      netGNF: -stakeGNF,
+      balanceAfterGNF,
+      details: JSON.parse(JSON.stringify(details ?? {})),
+      transactionId: transaction.id,
+      idempotencyKey: key,
+      createdAt: now,
+    };
+    this.casinoBets.set(`${userId}:${key}`, bet);
+    return { bet, transaction, balanceGNF: balanceAfterGNF, duplicated: false };
+  }
+
+  async getActiveMinesRound(userId) {
+    for (const bet of this.casinoBets.values()) {
+      if (
+        bet.userId === userId &&
+        bet.game === 'mines' &&
+        bet.details?.status === 'active'
+      ) {
+        return bet;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Applique une transition atomique à un pari de casino existant (Mines) :
+   * `resolve` reçoit une copie du pari et renvoie soit `{ duplicated: true }`
+   * (rejeu idempotent), soit `{ details, payoutGNF, transactionKey }`. Un gain
+   * positif crédite le portefeuille et écrit une ligne `transactions` dans la
+   * même opération que la mise à jour de la manche.
+   */
+  async mutateCasinoBet({ userId, betId, resolve }) {
+    this._requireUser(userId);
+    let bet = null;
+    for (const candidate of this.casinoBets.values()) {
+      if (candidate.id === betId && candidate.userId === userId) {
+        bet = candidate;
+        break;
+      }
+    }
+    if (!bet) {
+      throw new ApiError('round_not_found', 'Manche introuvable', 404);
+    }
+
+    const view = {
+      ...bet,
+      details: JSON.parse(JSON.stringify(bet.details ?? {})),
+    };
+    const plan = resolve(view);
+    if (!plan || typeof plan !== 'object') {
+      throw new Error('Plan de règlement invalide');
+    }
+    if (plan.duplicated) {
+      return {
+        bet,
+        transaction: null,
+        balanceGNF: bet.balanceAfterGNF,
+        duplicated: true,
+      };
+    }
+
+    const payoutGNF = Number(plan.payoutGNF ?? 0);
+    if (!Number.isSafeInteger(payoutGNF) || payoutGNF < 0) {
+      throw new ApiError('invalid_payout', 'Gain invalide');
+    }
+    const nextDetails = JSON.parse(JSON.stringify(plan.details ?? {}));
+    const currentBalance = this.wallets.get(userId) ?? bet.balanceAfterGNF;
+
+    if (payoutGNF > 0) {
+      const newBalance = currentBalance + payoutGNF;
+      this.wallets.set(userId, newBalance);
+      const now = new Date(this.clock());
+      const transactionKey = normalizeIdempotencyKey(
+        plan.transactionKey ?? `casino-payout:${bet.id}`,
+      );
+      const transaction = {
+        id: newId('tx'),
+        userId,
+        kind: 'casino_bet',
+        amountGNF: payoutGNF,
+        status: 'completed',
+        operator: null,
+        phoneNumber: null,
+        reference: bet.game,
+        idempotencyKey: transactionKey,
+        createdAt: now,
+        settledAt: now,
+      };
+      this.transactions.set(transaction.id, transaction);
+      bet.payoutGNF = payoutGNF;
+      bet.netGNF = payoutGNF - bet.stakeGNF;
+      bet.balanceAfterGNF = newBalance;
+      bet.details = nextDetails;
+      return {
+        bet,
+        transaction,
+        balanceGNF: newBalance,
+        duplicated: false,
+      };
+    }
+
+    bet.details = nextDetails;
+    return {
+      bet,
+      transaction: null,
+      balanceGNF: currentBalance,
+      duplicated: false,
+    };
   }
 
   // --- Aviator ----------------------------------------------------------
@@ -5581,6 +5763,209 @@ class PostgresStore {
         bet: this._mapCasinoBet(insertedBet.rows[0]),
         transaction: this._mapTransaction(insertedTransaction.rows[0]),
         balanceGNF: balanceAfterGNF,
+        duplicated: false,
+      };
+    });
+  }
+
+  /**
+   * Ouvre une manche de Mines : verrouille le portefeuille, refuse une seconde
+   * manche active, débite la mise et écrit la ligne `transactions` dans la
+   * même transaction SQL.
+   */
+  async startMinesRound({ userId, amountGNF, details, idempotencyKey }) {
+    const stakeGNF = toGnf(amountGNF);
+    const key = normalizeIdempotencyKey(idempotencyKey);
+
+    return withTransaction(this.pool, async (client) => {
+      const balance = await this._lockWallet(client, userId);
+
+      const existing = await client.query(
+        'select * from casino_bets where user_id = $1 and idempotency_key = $2',
+        [userId, key],
+      );
+      if (existing.rowCount) {
+        const bet = this._mapCasinoBet(existing.rows[0]);
+        const transaction = await client.query(
+          'select * from transactions where id = $1',
+          [bet.transactionId],
+        );
+        return {
+          bet,
+          transaction: transaction.rowCount
+            ? this._mapTransaction(transaction.rows[0])
+            : null,
+          balanceGNF: bet.balanceAfterGNF,
+          duplicated: true,
+        };
+      }
+
+      const minesRows = await client.query(
+        "select id, details from casino_bets where user_id = $1 and game = 'mines'",
+        [userId],
+      );
+      for (const row of minesRows.rows) {
+        let stored = row.details;
+        if (typeof stored === 'string') {
+          try {
+            stored = JSON.parse(stored);
+          } catch (_) {
+            stored = {};
+          }
+        }
+        if (stored && stored.status === 'active') {
+          throw new ApiError(
+            'active_round_exists',
+            'Une manche de Mines est déjà en cours',
+            409,
+          );
+        }
+      }
+
+      if (balance < stakeGNF) {
+        throw new ApiError('insufficient_funds', 'Solde insuffisant');
+      }
+      const balanceAfterGNF = balance - stakeGNF;
+      await client.query(
+        `update wallets set balance_gnf = balance_gnf - $1::bigint, updated_at = now()
+          where user_id = $2`,
+        [stakeGNF, userId],
+      );
+
+      const transactionId = newId('tx');
+      const insertedTransaction = await client.query(
+        `insert into transactions
+           (id, user_id, kind, amount_gnf, status, reference, idempotency_key, settled_at)
+         values ($1, $2, 'casino_bet', $3::bigint, 'completed', 'mines', $4, now())
+         returning *`,
+        [transactionId, userId, -stakeGNF, key],
+      );
+
+      const betId = newId('bet');
+      const insertedBet = await client.query(
+        `insert into casino_bets
+           (id, user_id, game, stake_gnf, payout_gnf, net_gnf, balance_after_gnf,
+            details, transaction_id, idempotency_key)
+         values ($1, $2, 'mines', $3::bigint, 0, $4::bigint, $5::bigint,
+                 $6::jsonb, $7, $8)
+         returning *`,
+        [
+          betId,
+          userId,
+          stakeGNF,
+          -stakeGNF,
+          balanceAfterGNF,
+          JSON.stringify(details ?? {}),
+          transactionId,
+          key,
+        ],
+      );
+
+      return {
+        bet: this._mapCasinoBet(insertedBet.rows[0]),
+        transaction: this._mapTransaction(insertedTransaction.rows[0]),
+        balanceGNF: balanceAfterGNF,
+        duplicated: false,
+      };
+    });
+  }
+
+  async getActiveMinesRound(userId) {
+    const result = await this.pool.query(
+      "select * from casino_bets where user_id = $1 and game = 'mines' order by created_at desc",
+      [userId],
+    );
+    for (const row of result.rows) {
+      const bet = this._mapCasinoBet(row);
+      if (bet.details?.status === 'active') return bet;
+    }
+    return null;
+  }
+
+  /**
+   * Applique une transition atomique à une manche : verrouille le portefeuille
+   * puis la ligne `casino_bets` (`for update`), appelle `resolve` sur une copie
+   * du pari et crédite l'éventuel gain avec sa ligne `transactions`.
+   */
+  async mutateCasinoBet({ userId, betId, resolve }) {
+    return withTransaction(this.pool, async (client) => {
+      const balance = await this._lockWallet(client, userId);
+      const found = await client.query(
+        'select * from casino_bets where id = $1 and user_id = $2 for update',
+        [betId, userId],
+      );
+      if (!found.rowCount) {
+        throw new ApiError('round_not_found', 'Manche introuvable', 404);
+      }
+      const bet = this._mapCasinoBet(found.rows[0]);
+      const plan = resolve(bet);
+      if (!plan || typeof plan !== 'object') {
+        throw new Error('Plan de règlement invalide');
+      }
+      if (plan.duplicated) {
+        return {
+          bet,
+          transaction: null,
+          balanceGNF: bet.balanceAfterGNF,
+          duplicated: true,
+        };
+      }
+
+      const payoutGNF = Number(plan.payoutGNF ?? 0);
+      if (!Number.isSafeInteger(payoutGNF) || payoutGNF < 0) {
+        throw new ApiError('invalid_payout', 'Gain invalide');
+      }
+      const detailsJson = JSON.stringify(plan.details ?? {});
+
+      if (payoutGNF > 0) {
+        const newBalance = balance + payoutGNF;
+        await client.query(
+          `update wallets set balance_gnf = balance_gnf + $1::bigint, updated_at = now()
+            where user_id = $2`,
+          [payoutGNF, userId],
+        );
+        const transactionKey = normalizeIdempotencyKey(
+          plan.transactionKey ?? `casino-payout:${bet.id}`,
+        );
+        const insertedTransaction = await client.query(
+          `insert into transactions
+             (id, user_id, kind, amount_gnf, status, reference, idempotency_key, settled_at)
+           values ($1, $2, 'casino_bet', $3::bigint, 'completed', $4, $5, now())
+           returning *`,
+          [newId('tx'), userId, payoutGNF, bet.game, transactionKey],
+        );
+        const updated = await client.query(
+          `update casino_bets
+              set payout_gnf = $1::bigint,
+                  net_gnf = $2::bigint,
+                  balance_after_gnf = $3::bigint,
+                  details = $4::jsonb
+            where id = $5
+            returning *`,
+          [
+            payoutGNF,
+            payoutGNF - bet.stakeGNF,
+            newBalance,
+            detailsJson,
+            bet.id,
+          ],
+        );
+        return {
+          bet: this._mapCasinoBet(updated.rows[0]),
+          transaction: this._mapTransaction(insertedTransaction.rows[0]),
+          balanceGNF: newBalance,
+          duplicated: false,
+        };
+      }
+
+      const updated = await client.query(
+        'update casino_bets set details = $1::jsonb where id = $2 returning *',
+        [detailsJson, bet.id],
+      );
+      return {
+        bet: this._mapCasinoBet(updated.rows[0]),
+        transaction: null,
+        balanceGNF: balance,
         duplicated: false,
       };
     });

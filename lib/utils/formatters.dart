@@ -45,6 +45,13 @@ String gameLabel(String? code) {
     'chess' => 'Échecs',
     'roulette' => 'Roulette',
     'slots' => 'Machine à sous',
+    'aviator' => 'Aviator',
+    'mines' => 'Mines',
+    'plinko' => 'Plinko',
+    'wheel' => 'Roue de la fortune',
+    'penalty' => 'Penalty Kick',
+    'football' => 'Football',
+    'tournaments' => 'Tournois',
     null || '' => 'Jeu',
     _ => code,
   };

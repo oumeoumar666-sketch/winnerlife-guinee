@@ -20,6 +20,10 @@ class PublicAppConfig {
     'roulette',
     'slots',
     'aviator',
+    'mines',
+    'plinko',
+    'wheel',
+    'penalty',
     'football',
     'tournaments',
   ];

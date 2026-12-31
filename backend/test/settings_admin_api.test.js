@@ -18,6 +18,10 @@ const DEFAULT_GAMES = {
   roulette: true,
   slots: true,
   aviator: true,
+  mines: true,
+  plinko: true,
+  wheel: true,
+  penalty: true,
   football: true,
   tournaments: true,
 };
@@ -404,9 +408,22 @@ function suite(name, options) {
         roulette: false,
         slots: false,
         aviator: false,
+        mines: false,
+        plinko: false,
+        wheel: false,
+        penalty: false,
         football: false,
         tournaments: false,
       };
+
+      // Une manche Mines ouverte avant la coupure doit rester soldable.
+      const minesStarted = await call(base, 'POST', '/api/casino/mines/start', {
+        token: player.token,
+        headers: { 'idempotency-key': 'off-mines-prestart' },
+        body: { amountGNF: 1000, mines: 3 },
+      });
+      assert.equal(minesStarted.status, 200, JSON.stringify(minesStarted.body));
+      const minesRoundId = minesStarted.body.roundId;
 
       const disabled = await call(base, 'PUT', '/api/admin/settings', {
         admin: ADMIN,
@@ -446,6 +463,52 @@ function suite(name, options) {
       assert.equal(aviator.status, 403, JSON.stringify(aviator.body));
       assert.equal(aviator.body.code, 'game_disabled');
       assert.equal(aviator.body.game, 'aviator');
+
+      for (const [game, path, body] of [
+        ['mines', '/api/casino/mines/start', { amountGNF: 100, mines: 3 }],
+        ['plinko', '/api/casino/plinko/drop', { amountGNF: 100, risk: 'low' }],
+        ['wheel', '/api/casino/wheel/spin', { amountGNF: 100 }],
+        ['penalty', '/api/casino/penalty/kick', { amountGNF: 100, zone: 'leftLow' }],
+      ]) {
+        const refused = await call(base, 'POST', path, {
+          token: player.token,
+          headers: { 'idempotency-key': `off-${game}` },
+          body,
+        });
+        assert.equal(refused.status, 403, `${game}: ${JSON.stringify(refused.body)}`);
+        assert.equal(refused.body.code, 'game_disabled');
+        assert.equal(refused.body.game, game);
+      }
+
+      // Mines coupé : plus de nouvelle manche, mais la manche en cours se
+      // révèle et s'encaisse normalement.
+      const storedMines = await built.store.getActiveMinesRound(player.userId);
+      assert.ok(storedMines, 'manche Mines active introuvable');
+      const minesPositions = storedMines.details.minePositions;
+      const minesSafeCell = Array.from(
+        { length: 25 },
+        (_, cell) => cell,
+      ).find((cell) => !minesPositions.includes(cell));
+      const minesReveal = await call(base, 'POST', '/api/casino/mines/reveal', {
+        token: player.token,
+        headers: { 'idempotency-key': 'off-mines-reveal' },
+        body: { roundId: minesRoundId, cell: minesSafeCell },
+      });
+      assert.equal(minesReveal.status, 200, JSON.stringify(minesReveal.body));
+      assert.equal(minesReveal.body.status, 'active');
+      const minesCashout = await call(base, 'POST', '/api/casino/mines/cashout', {
+        token: player.token,
+        headers: { 'idempotency-key': 'off-mines-cashout' },
+        body: { roundId: minesRoundId },
+      });
+      assert.equal(minesCashout.status, 200, JSON.stringify(minesCashout.body));
+      assert.equal(minesCashout.body.status, 'won');
+      assert.equal(minesCashout.body.payoutGNF, 1100);
+      const minesLockedList = await call(base, 'GET', '/api/casino/mines/active', {
+        token: player.token,
+      });
+      assert.equal(minesLockedList.status, 200);
+      assert.equal(minesLockedList.body.round, null);
 
       const matches = await call(base, 'GET', '/api/football/matches');
       assert.equal(matches.status, 403);
@@ -495,7 +558,8 @@ function suite(name, options) {
       // Le reste de l'application continue de fonctionner.
       const profile = await call(base, 'GET', '/api/me', { token: player.token });
       assert.equal(profile.status, 200);
-      assert.equal(profile.body.balanceGNF, 50000);
+      // 50 000 + gain net Mines (1 100 encaissés − 1 000 misés).
+      assert.equal(profile.body.balanceGNF, 50100);
       const config = await call(base, 'GET', '/api/football/config');
       assert.equal(config.status, 200);
 
