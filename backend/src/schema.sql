@@ -143,6 +143,10 @@ create index if not exists aviator_bets_user_idx
 create index if not exists aviator_bets_round_idx
   on aviator_bets (round_id, status);
 
+-- Jackpot progressif gagné lors d'une mise Aviator (même information que
+-- dans `details` pour les autres jeux de casino).
+alter table aviator_bets add column if not exists jackpot jsonb;
+
 create table if not exists tournaments (
   id              text primary key,
   name            text not null,
@@ -656,3 +660,137 @@ create table if not exists reconciliation_runs (
   errors         integer not null default 0,
   details_json   text
 );
+
+-- Lot 2 : Ligue virtuelle WinnerLife. Chaque journée dure trois minutes
+-- (deux minutes de paris, une minute de matchs animés) et comporte quatre
+-- matchs. Le scénario complet reste côté serveur jusqu'au coup d'envoi.
+create table if not exists virtual_rounds (
+  id            text primary key,
+  round_number  int not null,
+  status        text not null default 'open', -- open | finished
+  created_at    timestamptz not null,
+  starts_at     timestamptz not null,
+  ends_at       timestamptz not null,
+  settled_at    timestamptz
+);
+
+create index if not exists virtual_rounds_number_idx
+  on virtual_rounds (round_number desc);
+
+create table if not exists virtual_matches (
+  id                text primary key,
+  round_id          text not null references virtual_rounds(id) on delete cascade,
+  position          int not null,
+  home_team         text not null,
+  away_team         text not null,
+  home_odds_milli   int not null check (home_odds_milli >= 100),
+  draw_odds_milli   int not null check (draw_odds_milli >= 100),
+  away_odds_milli   int not null check (away_odds_milli >= 100),
+  status            text not null default 'scheduled', -- scheduled | finished
+  home_goals        int not null default 0,
+  away_goals        int not null default 0,
+  events            jsonb not null default '[]'::jsonb
+);
+
+create index if not exists virtual_matches_round_idx
+  on virtual_matches (round_id, position);
+
+create table if not exists virtual_bets (
+  id                     text primary key,
+  round_id               text not null references virtual_rounds(id) on delete cascade,
+  match_id               text not null references virtual_matches(id) on delete cascade,
+  user_id                text not null references users(id) on delete cascade,
+  selection              text not null, -- home | draw | away
+  odds_milli             int not null check (odds_milli >= 100),
+  stake_gnf              bigint not null check (stake_gnf >= 100 and stake_gnf <= 500000),
+  status                 text not null default 'pending', -- pending | won | lost
+  payout_gnf             bigint not null default 0 check (payout_gnf >= 0),
+  net_gnf                bigint not null default 0,
+  balance_after_gnf      bigint not null check (balance_after_gnf >= 0),
+  transaction_id         text references transactions(id),
+  payout_transaction_id  text references transactions(id),
+  idempotency_key        text not null,
+  jackpot                jsonb,
+  created_at             timestamptz not null default now(),
+  settled_at             timestamptz,
+  constraint virtual_bets_idempotency unique (user_id, idempotency_key)
+);
+
+create index if not exists virtual_bets_user_idx
+  on virtual_bets (user_id, created_at desc);
+
+create index if not exists virtual_bets_round_idx
+  on virtual_bets (round_id, status);
+
+-- Lot 2 : Loto / Tombola biquotidien. La graine est engagée par son
+-- empreinte SHA-256 avant les ventes puis révélée après le tirage.
+create table if not exists loto_draws (
+  id              text primary key,
+  scheduled_at    timestamptz not null unique,
+  status          text not null default 'open', -- open | drawn
+  seed            text not null,
+  seed_hash       text not null,
+  numbers         jsonb,
+  carry_in_gnf    bigint not null default 0 check (carry_in_gnf >= 0),
+  sales_gnf       bigint not null default 0 check (sales_gnf >= 0),
+  prize_pool_gnf  bigint not null default 0 check (prize_pool_gnf >= 0),
+  paid_gnf        bigint not null default 0 check (paid_gnf >= 0),
+  carry_out_gnf   bigint not null default 0 check (carry_out_gnf >= 0),
+  tiers           jsonb,
+  drawn_at        timestamptz,
+  created_at      timestamptz not null default now()
+);
+
+create index if not exists loto_draws_schedule_idx
+  on loto_draws (scheduled_at);
+
+create table if not exists loto_tickets (
+  id                     text primary key,
+  draw_id                text not null references loto_draws(id) on delete cascade,
+  user_id                text not null references users(id) on delete cascade,
+  numbers                jsonb not null,
+  stake_gnf              bigint not null check (stake_gnf >= 100 and stake_gnf <= 500),
+  status                 text not null default 'pending', -- pending | won | lost
+  matches                int not null default 0,
+  prize_gnf              bigint not null default 0 check (prize_gnf >= 0),
+  transaction_id         text references transactions(id),
+  payout_transaction_id  text references transactions(id),
+  idempotency_key        text not null,
+  created_at             timestamptz not null default now(),
+  settled_at             timestamptz,
+  constraint loto_tickets_idempotency unique (user_id, idempotency_key)
+);
+
+create index if not exists loto_tickets_user_idx
+  on loto_tickets (user_id, created_at desc);
+
+create index if not exists loto_tickets_draw_idx
+  on loto_tickets (draw_id, status);
+
+-- Lot 2 : Jackpot progressif communautaire. La cagnotte est alimentée par
+-- 4 % de chaque mise éligible et repart de sa dotation après un gain.
+create table if not exists jackpot_state (
+  id          text primary key,
+  pool_gnf    bigint not null default 10000 check (pool_gnf >= 0),
+  seed_gnf    bigint not null default 10000 check (seed_gnf > 0),
+  updated_at  timestamptz not null default now()
+);
+
+insert into jackpot_state (id, pool_gnf, seed_gnf)
+values ('default', 10000, 10000)
+on conflict (id) do nothing;
+
+create table if not exists jackpot_wins (
+  id              text primary key,
+  user_id         text not null references users(id) on delete cascade,
+  bet_key         text not null,
+  game            text not null,
+  stake_gnf       bigint not null,
+  prize_gnf       bigint not null check (prize_gnf >= 0),
+  transaction_id  text references transactions(id),
+  created_at      timestamptz not null default now(),
+  constraint jackpot_wins_key unique (user_id, bet_key)
+);
+
+create index if not exists jackpot_wins_created_idx
+  on jackpot_wins (created_at desc);

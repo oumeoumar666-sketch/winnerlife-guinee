@@ -26,6 +26,11 @@ const { createSakitooFromEnv } = require('./src/sakitoo');
 const { createFirebaseFromEnv } = require('./src/firebase_auth');
 const { AviatorEngine, createAviatorRunner } = require('./src/aviator');
 const { createAviatorRealtime } = require('./src/aviator_realtime');
+const {
+  VirtualLeagueEngine,
+  createVirtualLeagueRunner,
+} = require('./src/virtual_league');
+const { LotoEngine, createLotoRunner } = require('./src/loto');
 const { GameManager } = require('./src/games');
 const { createGamesApi } = require('./src/games_api');
 const { attachRealtime } = require('./src/realtime');
@@ -92,6 +97,11 @@ async function buildServer(options = {}) {
       process.env.KYC_REQUIRED === '1' ||
       (process.env.KYC_REQUIRED !== '0' && process.env.NODE_ENV === 'production'),
     aviator: aviatorOptions = {},
+    // Horloge et tirages injectables pour la Ligue virtuelle et le Loto.
+    virtual: virtualOptions = {},
+    loto: lotoOptions = {},
+    // Décision de gain du jackpot injectable (tests déterministes).
+    jackpotRoll = null,
     firebase = undefined,
     firebasePublicConfig = undefined,
     // Client Sakitoo SMS. `undefined` = construit depuis l'environnement
@@ -168,6 +178,7 @@ async function buildServer(options = {}) {
     seed,
     migrateSchema,
     requireKyc,
+    jackpotRoll,
   });
 
   // --- Paiements automatiques --------------------------------------------
@@ -254,6 +265,16 @@ async function buildServer(options = {}) {
     },
   });
 
+  // Ligue virtuelle et Loto tournent en continu derrière l'API. Les moteurs
+  // ne touchent jamais au portefeuille : seul le store règle les paris.
+  const virtualLeagueEngine = new VirtualLeagueEngine({ ...virtualOptions });
+  const virtualLeagueRunner = createVirtualLeagueRunner({
+    engine: virtualLeagueEngine,
+    store,
+  });
+  const lotoEngine = new LotoEngine({ ...lotoOptions });
+  const lotoRunner = createLotoRunner({ engine: lotoEngine, store });
+
   // Service Python d'IA autonome (dossier ai/) : facultatif. Sans
   // AI_SERVICE_URL, les routes /api/admin/ai/... répondent 503 ai_disabled et
   // le reste de l'application fonctionne normalement.
@@ -272,6 +293,8 @@ async function buildServer(options = {}) {
     devCodes: testCodeExposure,
     aviator: aviatorEngine,
     notifyAviator: (payload) => aviatorRealtime?.publish(payload),
+    virtualLeague: virtualLeagueEngine,
+    lotoEngine,
     firebase: firebaseVerifier,
     firebasePublicConfig: firebaseConfig,
     sakitoo: sakitooClient,
@@ -446,6 +469,10 @@ async function buildServer(options = {}) {
   // première connexion, et chaque transition est déjà diffusée.
   await aviatorRunner.boot();
   aviatorRunner.start();
+  await virtualLeagueRunner.boot();
+  virtualLeagueRunner.start();
+  await lotoRunner.boot();
+  lotoRunner.start();
 
   // Planificateur de l'agrégateur interne : rappels backend en attente,
   // rapprochement périodique et expiration des dépôts non payés. Sans effet
@@ -454,6 +481,8 @@ async function buildServer(options = {}) {
 
   server.on('close', () => {
     aviatorRunner.dispose();
+    virtualLeagueRunner.dispose();
+    lotoRunner.dispose();
     aviatorRealtime?.dispose();
     realtime.dispose();
     games.dispose();
@@ -471,6 +500,10 @@ async function buildServer(options = {}) {
     aviator: aviatorEngine,
     aviatorRunner,
     aviatorRealtime,
+    virtualLeague: virtualLeagueEngine,
+    virtualLeagueRunner,
+    lotoEngine,
+    lotoRunner,
     kind,
     sms: smsSender,
     email: emailSender,

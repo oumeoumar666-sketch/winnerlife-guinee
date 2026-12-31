@@ -95,6 +95,33 @@ const List<GameUniverse> gameUniverses = [
     accent: Color(0xFF66BB6A),
     icon: Icons.sports_soccer_rounded,
   ),
+  GameUniverse(
+    id: 'virtual',
+    title: 'Ligue WinnerLife',
+    subtitle: '4 matchs virtuels par journée, toutes les 3 minutes',
+    asset: '',
+    badge: 'SPORT VIRTUEL',
+    accent: Color(0xFF26C6DA),
+    icon: Icons.stadium_rounded,
+  ),
+  GameUniverse(
+    id: 'loto',
+    title: 'Loto / Tombola',
+    subtitle: 'Deux tirages par jour, 5 numéros sur 36',
+    asset: '',
+    badge: 'LOTO',
+    accent: Color(0xFFFF8A65),
+    icon: Icons.confirmation_number_rounded,
+  ),
+  GameUniverse(
+    id: 'jackpot',
+    title: 'Jackpot progressif',
+    subtitle: 'La cagnotte commune alimentée par chaque mise éligible',
+    asset: '',
+    badge: 'JACKPOT',
+    accent: Color(0xFFFFD54F),
+    icon: Icons.workspace_premium_rounded,
+  ),
 ];
 
 GameUniverse gameUniverseById(String id) =>

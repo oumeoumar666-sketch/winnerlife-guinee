@@ -9,6 +9,9 @@ const express = require('express');
 const { ApiError, normalizePhone } = require('./store');
 const casino = require('./casino');
 const football = require('./football');
+const jackpot = require('./jackpot');
+const loto = require('./loto');
+const virtualLeagueRules = require('./virtual_league');
 const { toAutoCashoutCents } = require('./aviator');
 const { loginSmsMessage } = require('./sms');
 const {
@@ -115,7 +118,7 @@ function serializeTournamentEntry(entry) {
 
 /** Réponse d'un pari : le détail stocké fait foi, même en cas de rejeu. */
 function serializeCasinoBet(stored) {
-  return {
+  const payload = {
     success: true,
     ...stored.bet.details,
     duplicated: stored.duplicated,
@@ -124,6 +127,13 @@ function serializeCasinoBet(stored) {
       ? serializeTransaction(stored.transaction)
       : null,
   };
+  if (stored.jackpot !== undefined && stored.jackpot !== null) {
+    payload.jackpot = stored.jackpot;
+  }
+  if (stored.jackpotTransaction) {
+    payload.jackpotTransaction = serializeTransaction(stored.jackpotTransaction);
+  }
+  return payload;
 }
 
 /**
@@ -133,7 +143,12 @@ function serializeCasinoBet(stored) {
  */
 function serializeMinesRound(
   bet,
-  { transaction = null, duplicated = false, balanceGNF = null } = {},
+  {
+    transaction = null,
+    jackpotTransaction = null,
+    duplicated = false,
+    balanceGNF = null,
+  } = {},
 ) {
   const details = bet.details ?? {};
   const stakeGNF = bet.stakeGNF;
@@ -183,7 +198,11 @@ function serializeMinesRound(
       balanceGNF == null ? bet.balanceAfterGNF : balanceGNF,
     duplicated: Boolean(duplicated),
     transaction: transaction ? serializeTransaction(transaction) : null,
+    jackpot: details.jackpot ?? null,
   };
+  if (jackpotTransaction) {
+    payload.jackpotTransaction = serializeTransaction(jackpotTransaction);
+  }
   if (status === 'lost') {
     payload.minePositions = Array.isArray(details.minePositions)
       ? [...details.minePositions]
@@ -204,6 +223,86 @@ function serializeStoredAviatorBet(bet) {
     cashoutMultiplier:
       bet.cashoutCents == null ? null : bet.cashoutCents / 100,
     payoutGNF: bet.payoutGNF ?? 0,
+    jackpot: bet.jackpot ?? null,
+  };
+}
+
+/**
+ * Tirage Loto tel qu'exposé au public : l'empreinte de la graine est publiée
+ * avant le tirage, la graine et les numéros ne le sont qu'après.
+ */
+function serializeLotoDraw(draw, { sales = null } = {}) {
+  if (!draw) return null;
+  const drawn = draw.status === 'drawn';
+  const salesGNF = drawn
+    ? draw.salesGNF
+    : Math.max(0, Number(sales?.salesGNF ?? 0));
+  const ticketsCount = drawn
+    ? null
+    : Math.max(0, Number(sales?.ticketsCount ?? 0));
+  const prizePoolGNF = drawn
+    ? draw.prizePoolGNF
+    : draw.carryInGNF +
+      Math.floor((salesGNF * loto.PRIZE_POOL_BPS) / 10000);
+  return {
+    id: draw.id,
+    scheduledAt: iso(draw.scheduledAt),
+    status: draw.status,
+    drawnAt: iso(draw.drawnAt),
+    seedHash: draw.seedHash,
+    seed: drawn ? draw.seed : null,
+    numbers:
+      drawn && Array.isArray(draw.numbers) ? [...draw.numbers] : null,
+    carryInGNF: draw.carryInGNF,
+    salesGNF,
+    ticketsCount,
+    prizePoolGNF,
+    paidGNF: drawn ? draw.paidGNF : 0,
+    carryOutGNF: drawn ? draw.carryOutGNF : 0,
+    tiers:
+      drawn && Array.isArray(draw.tiers)
+        ? draw.tiers.map((tier) => ({ ...tier }))
+        : null,
+  };
+}
+
+function serializeLotoTicket(ticket, draw = null) {
+  if (!ticket) return null;
+  return {
+    id: ticket.id,
+    drawId: ticket.drawId,
+    numbers: [...(ticket.numbers ?? [])],
+    stakeGNF: ticket.stakeGNF,
+    status: ticket.status,
+    matches: ticket.matches ?? 0,
+    prizeGNF: ticket.prizeGNF ?? 0,
+    createdAt: iso(ticket.createdAt),
+    settledAt: iso(ticket.settledAt),
+    draw: draw ? serializeLotoDraw(draw) : null,
+  };
+}
+
+function serializeVirtualBet(bet) {
+  if (!bet) return null;
+  return {
+    id: bet.id,
+    roundId: bet.roundId,
+    roundNumber: bet.roundNumber ?? null,
+    matchId: bet.matchId,
+    homeTeam: bet.homeTeam ?? null,
+    awayTeam: bet.awayTeam ?? null,
+    selection: bet.selection,
+    selectionLabel:
+      virtualLeagueRules.SELECTION_LABELS[bet.selection] ?? bet.selection,
+    oddsMilli: bet.oddsMilli,
+    odds: bet.oddsMilli / 1000,
+    stakeGNF: bet.stakeGNF,
+    status: bet.status,
+    payoutGNF: bet.payoutGNF ?? 0,
+    netGNF: bet.netGNF ?? 0,
+    jackpot: bet.jackpot ?? null,
+    createdAt: iso(bet.createdAt),
+    settledAt: iso(bet.settledAt),
   };
 }
 
@@ -350,6 +449,10 @@ function createApi({
   smsLoginEnabled = true,
   smsBlockedMessage = 'Connexion indisponible. Réessayez par e-mail.',
   aviator = null,
+  // Ligue virtuelle WinnerLife et moteur de calendrier Loto (optionnels pour
+  // les tests qui ne montent que le routeur HTTP).
+  virtualLeague = null,
+  lotoEngine = null,
   // Prévient la diffusion temps réel après une mise ou un encaissement.
   // Facultatif : sans hub, l'API HTTP reste entièrement fonctionnelle.
   notifyAviator = null,
@@ -637,6 +740,8 @@ function createApi({
     '/payments/config',
     '/football/config',
     '/casino/config',
+    '/casino/jackpot',
+    '/casino/loto/state',
   ]);
 
   router.use(async (req, res, next) => {
@@ -672,6 +777,9 @@ function createApi({
     plinko: 'Plinko',
     wheel: 'Roue de la fortune',
     penalty: 'Penalty Kick',
+    virtual: 'Ligue WinnerLife',
+    loto: 'Loto / Tombola',
+    jackpot: 'Jackpot progressif',
     chess: 'Échecs',
     tournaments: 'Tournois',
   };
@@ -680,6 +788,9 @@ function createApi({
   const requireGame = (key) => async (req, res, next) => {
     try {
       const config = await store.getAppConfig();
+      // La configuration est attachée à la requête : les routes de jeu
+      // savent ainsi si la cagnotte du jackpot progressif est active.
+      req.appConfig = config;
       if (config.games && config.games[key] === false) {
         return res.status(403).json({
           success: false,
@@ -693,6 +804,10 @@ function createApi({
       return next(error);
     }
   };
+
+  /** Le jackpot n'est alimenté et gagné que si l'admin l'a activé. */
+  const jackpotEnabledFor = (req) =>
+    Boolean(req.appConfig?.games?.jackpot);
 
   router.get('/health', (req, res) => {
     res.json({
@@ -2128,7 +2243,39 @@ function createApi({
       success: true,
       ...casino.publicConfig(),
       aviator: aviator ? aviator.config : null,
+      jackpot: jackpot.publicConfig(),
+      virtual: virtualLeague
+        ? virtualLeague.config
+        : virtualLeagueRules.publicConfig(),
+      loto: loto.publicConfig(),
     });
+  });
+
+  // Cagnotte du jackpot progressif : montant public, règles et derniers
+  // gagnants (noms abrégés, aucun contact).
+  router.get('/casino/jackpot', async (req, res, next) => {
+    try {
+      const [state, wins] = await Promise.all([
+        store.getJackpotState(),
+        store.listJackpotWins(10),
+      ]);
+      res.json({
+        success: true,
+        ...jackpot.publicConfig(),
+        poolGNF: state.poolGNF,
+        seedGNF: state.seedGNF,
+        updatedAt: iso(state.updatedAt),
+        winners: wins.map((win) => ({
+          name: win.name,
+          game: win.game,
+          gameLabel: win.gameLabel,
+          prizeGNF: win.prizeGNF,
+          createdAt: iso(win.createdAt),
+        })),
+      });
+    } catch (error) {
+      next(error);
+    }
   });
 
   router.post('/casino/roulette/bet', requireAuth, requireGame('roulette'), async (req, res, next) => {
@@ -2141,6 +2288,7 @@ function createApi({
         game: 'roulette',
         details: outcome,
         idempotencyKey: idempotencyKeyOf(req),
+        jackpotEnabled: jackpotEnabledFor(req),
       });
       res.json(serializeCasinoBet(stored));
     } catch (error) {
@@ -2158,6 +2306,7 @@ function createApi({
         game: 'slots',
         details: outcome,
         idempotencyKey: idempotencyKeyOf(req),
+        jackpotEnabled: jackpotEnabledFor(req),
       });
       res.json(serializeCasinoBet(stored));
     } catch (error) {
@@ -2177,6 +2326,7 @@ function createApi({
         game: 'plinko',
         details: outcome,
         idempotencyKey: idempotencyKeyOf(req),
+        jackpotEnabled: jackpotEnabledFor(req),
       });
       res.json(serializeCasinoBet(stored));
     } catch (error) {
@@ -2194,6 +2344,7 @@ function createApi({
         game: 'wheel',
         details: outcome,
         idempotencyKey: idempotencyKeyOf(req),
+        jackpotEnabled: jackpotEnabledFor(req),
       });
       res.json(serializeCasinoBet(stored));
     } catch (error) {
@@ -2211,6 +2362,7 @@ function createApi({
         game: 'penalty',
         details: outcome,
         idempotencyKey: idempotencyKeyOf(req),
+        jackpotEnabled: jackpotEnabledFor(req),
       });
       res.json(serializeCasinoBet(stored));
     } catch (error) {
@@ -2256,10 +2408,12 @@ function createApi({
           lastReveal: null,
         },
         idempotencyKey: key,
+        jackpotEnabled: jackpotEnabledFor(req),
       });
       res.json(
         serializeMinesRound(stored.bet, {
           transaction: stored.transaction,
+          jackpotTransaction: stored.jackpotTransaction,
           duplicated: stored.duplicated,
           balanceGNF: stored.balanceGNF,
         }),
@@ -2425,16 +2579,27 @@ function createApi({
         );
       }
       const key = idempotencyKeyOf(req);
-      const existing = await store.findAviatorBetByKey(req.user.id, key);
-      if (existing) {
-        return res.json({
+      const replayPayload = async (bet) => {
+        const jackpotTransaction = await store.findJackpotTransaction(
+          req.user.id,
+          key,
+        );
+        return {
           success: true,
-          bet: serializeStoredAviatorBet(existing),
-          roundId: existing.roundId,
-          newBalanceGNF: existing.balanceAfterGNF,
+          bet: serializeStoredAviatorBet(bet),
+          roundId: bet.roundId,
+          newBalanceGNF: bet.balanceAfterGNF,
           duplicated: true,
           phase: aviator.phase,
-        });
+          jackpot: bet.jackpot ?? null,
+          jackpotTransaction: jackpotTransaction
+            ? serializeTransaction(jackpotTransaction)
+            : null,
+        };
+      };
+      const existing = await store.findAviatorBetByKey(req.user.id, key);
+      if (existing) {
+        return res.json(await replayPayload(existing));
       }
 
       const autoCashoutCents = toAutoCashoutCents(req.body?.autoCashout);
@@ -2451,14 +2616,7 @@ function createApi({
         if (error.code === 'bet_exists') {
           const fallback = await store.findAviatorBetByKey(req.user.id, key);
           if (fallback) {
-            return res.json({
-              success: true,
-              bet: serializeStoredAviatorBet(fallback),
-              roundId: fallback.roundId,
-              newBalanceGNF: fallback.balanceAfterGNF,
-              duplicated: true,
-              phase: aviator.phase,
-            });
+            return res.json(await replayPayload(fallback));
           }
         }
         throw error;
@@ -2473,6 +2631,7 @@ function createApi({
           amountGNF: placed.stakeGNF,
           autoCashoutCents,
           idempotencyKey: key,
+          jackpotEnabled: jackpotEnabledFor(req),
         });
       } catch (error) {
         aviator.removeBet(req.user.id);
@@ -2497,6 +2656,10 @@ function createApi({
         newBalanceGNF: stored.balanceGNF,
         duplicated: stored.duplicated,
         phase: aviator.phase,
+        jackpot: stored.jackpot ?? null,
+        jackpotTransaction: stored.jackpotTransaction
+          ? serializeTransaction(stored.jackpotTransaction)
+          : null,
       });
     } catch (error) {
       next(error);
@@ -2552,6 +2715,215 @@ function createApi({
       if (quote && !quote.duplicated) {
         aviator.cancelCashout(quote.betId);
       }
+      next(error);
+    }
+  });
+
+  // --- Lot 2 : Ligue virtuelle WinnerLife --------------------------------
+
+  // Classement cumulé sur les 30 dernières journées terminées.
+  const virtualStandings = async () => {
+    const rounds = await store.listVirtualRounds({
+      limit: 30,
+      finishedOnly: true,
+    });
+    const matches = [];
+    for (const round of rounds) {
+      for (const match of round.matches ?? []) {
+        matches.push({
+          homeTeam: match.homeTeam,
+          awayTeam: match.awayTeam,
+          homeGoals: match.homeGoals,
+          awayGoals: match.awayGoals,
+        });
+      }
+    }
+    return virtualLeagueRules.computeStandings(matches);
+  };
+
+  router.get('/casino/virtual/state', requireAuth, requireGame('virtual'), async (req, res, next) => {
+    try {
+      if (!virtualLeague) {
+        throw new ApiError(
+          'virtual_unavailable',
+          'La Ligue WinnerLife est momentanément indisponible',
+          503,
+        );
+      }
+      const [round, standings, bets, balanceGNF] = await Promise.all([
+        Promise.resolve(virtualLeague.serializeCurrent(virtualLeague.now())),
+        virtualStandings(),
+        store.listVirtualBetsByUser(req.user.id, { limit: 20 }),
+        store.getWallet(req.user.id),
+      ]);
+      res.json({
+        success: true,
+        config: virtualLeague.config,
+        round,
+        standings,
+        bets: bets.map(serializeVirtualBet),
+        balanceGNF,
+      });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post('/casino/virtual/bet', requireAuth, requireGame('virtual'), async (req, res, next) => {
+    try {
+      if (!virtualLeague) {
+        throw new ApiError(
+          'virtual_unavailable',
+          'La Ligue WinnerLife est momentanément indisponible',
+          503,
+        );
+      }
+      const key = requiredIdempotencyKeyOf(req);
+      const stored = await store.placeVirtualBet({
+        userId: req.user.id,
+        roundId: req.body?.roundId,
+        matchId: req.body?.matchId,
+        selection: req.body?.selection,
+        amountGNF: req.body?.amountGNF,
+        idempotencyKey: key,
+        nowMs: virtualLeague.now(),
+        jackpotEnabled: jackpotEnabledFor(req),
+      });
+      res.json({
+        success: true,
+        duplicated: stored.duplicated,
+        bet: serializeVirtualBet(stored.bet),
+        newBalanceGNF: stored.balanceGNF,
+        transaction: stored.transaction
+          ? serializeTransaction(stored.transaction)
+          : null,
+        jackpot: stored.jackpot ?? null,
+        jackpotTransaction: stored.jackpotTransaction
+          ? serializeTransaction(stored.jackpotTransaction)
+          : null,
+      });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // --- Lot 2 : Loto / Tombola biquotidien --------------------------------
+
+  router.get('/casino/loto/state', async (req, res, next) => {
+    try {
+      if (lotoEngine) {
+        await lotoEngine.processDue(store);
+        await lotoEngine.ensureUpcoming(store);
+      }
+      const nowMs = lotoEngine ? lotoEngine.now() : Date.now();
+      const upcoming = await store.getUpcomingLotoDraw(nowMs);
+      const upcomingSales = upcoming
+        ? await store.getLotoDrawSales(upcoming.id)
+        : null;
+      const drawn = await store.listDrawnLotoDraws(10);
+      res.json({
+        success: true,
+        config: loto.publicConfig(),
+        upcoming: serializeLotoDraw(upcoming, { sales: upcomingSales }),
+        recent: drawn.map((draw) => serializeLotoDraw(draw)),
+      });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.get('/casino/loto/draws/:id/verify', async (req, res, next) => {
+    try {
+      const draw = await store.getLotoDraw(req.params.id);
+      if (!draw) {
+        throw new ApiError('draw_not_found', 'Tirage introuvable', 404);
+      }
+      if (draw.status !== 'drawn') {
+        throw new ApiError(
+          'draw_not_drawn',
+          'Le tirage n’a pas encore eu lieu',
+          409,
+        );
+      }
+      res.json({
+        success: true,
+        drawId: draw.id,
+        drawnAt: iso(draw.drawnAt),
+        seed: draw.seed,
+        seedHash: draw.seedHash,
+        numbers: [...(draw.numbers ?? [])],
+        valid: loto.verifyDraw({
+          seed: draw.seed,
+          seedHash: draw.seedHash,
+          numbers: draw.numbers,
+        }),
+        draw: serializeLotoDraw(draw),
+      });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.get('/casino/loto/tickets/mine', requireAuth, async (req, res, next) => {
+    try {
+      const tickets = await store.listLotoTicketsByUser(req.user.id, {
+        limit: req.query.limit,
+      });
+      const draws = new Map();
+      const serialized = [];
+      for (const ticket of tickets) {
+        let draw = draws.get(ticket.drawId);
+        if (draw === undefined) {
+          draw = await store.getLotoDraw(ticket.drawId);
+          draws.set(ticket.drawId, draw);
+        }
+        serialized.push(serializeLotoTicket(ticket, draw));
+      }
+      const balanceGNF = await store.getWallet(req.user.id);
+      res.json({ success: true, tickets: serialized, balanceGNF });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post('/casino/loto/tickets', requireAuth, requireGame('loto'), async (req, res, next) => {
+    try {
+      const key = requiredIdempotencyKeyOf(req);
+      const nowMs = lotoEngine ? lotoEngine.now() : Date.now();
+      const place = () =>
+        store.placeLotoTicket({
+          userId: req.user.id,
+          numbers: req.body?.numbers,
+          stakeGNF: req.body?.amountGNF ?? req.body?.stakeGNF,
+          idempotencyKey: key,
+          nowMs,
+        });
+      let stored;
+      try {
+        stored = await place();
+      } catch (error) {
+        if (error?.code === 'loto_unavailable' && lotoEngine) {
+          await lotoEngine.ensureUpcoming(store);
+          stored = await place();
+        } else {
+          throw error;
+        }
+      }
+      let sales = null;
+      if (stored.draw && stored.draw.status !== 'drawn') {
+        sales = await store.getLotoDrawSales(stored.draw.id);
+      }
+      res.json({
+        success: true,
+        duplicated: stored.duplicated,
+        ticket: serializeLotoTicket(stored.ticket, stored.draw),
+        draw: serializeLotoDraw(stored.draw, { sales }),
+        newBalanceGNF: stored.balanceGNF,
+        transaction: stored.transaction
+          ? serializeTransaction(stored.transaction)
+          : null,
+      });
+    } catch (error) {
       next(error);
     }
   });

@@ -22,6 +22,9 @@ const DEFAULT_GAMES = {
   plinko: true,
   wheel: true,
   penalty: true,
+  virtual: true,
+  loto: true,
+  jackpot: true,
   football: true,
   tournaments: true,
 };
@@ -412,6 +415,9 @@ function suite(name, options) {
         plinko: false,
         wheel: false,
         penalty: false,
+        virtual: false,
+        loto: false,
+        jackpot: false,
         football: false,
         tournaments: false,
       };
@@ -469,6 +475,21 @@ function suite(name, options) {
         ['plinko', '/api/casino/plinko/drop', { amountGNF: 100, risk: 'low' }],
         ['wheel', '/api/casino/wheel/spin', { amountGNF: 100 }],
         ['penalty', '/api/casino/penalty/kick', { amountGNF: 100, zone: 'leftLow' }],
+        [
+          'virtual',
+          '/api/casino/virtual/bet',
+          {
+            roundId: 'vround_1',
+            matchId: 'vm_1_1',
+            selection: 'home',
+            amountGNF: 100,
+          },
+        ],
+        [
+          'loto',
+          '/api/casino/loto/tickets',
+          { numbers: [1, 2, 3, 4, 5], amountGNF: 100 },
+        ],
       ]) {
         const refused = await call(base, 'POST', path, {
           token: player.token,

@@ -23,6 +23,9 @@ class AppRoutes {
   static const String plinko = '/games/plinko';
   static const String wheel = '/games/wheel';
   static const String penalty = '/games/penalty';
+  static const String virtual = '/games/virtual';
+  static const String loto = '/games/loto';
+  static const String jackpot = '/games/jackpot';
   static const String football = '/games/football';
   static const String gdevelop = '/games/gdevelop';
 }

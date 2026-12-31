@@ -35,8 +35,10 @@ Application Flutter de jeux multijoueur et de tournois en francs guinéens
 - partie d'échecs en ligne arbitrée côté serveur (Socket.IO) : coups, roque,
   prise en passant, promotion, échec et mat et nulles validés par le serveur ;
 - casino en GNF : roulette européenne, machine à sous à trois rouleaux,
-  Aviator (crash), Mines, Plinko, Roue de la fortune et Penalty Kick, tirages
-  et paiements calculés côté serveur ;
+  Aviator (crash), Mines, Plinko, Roue de la fortune, Penalty Kick, **Ligue
+  virtuelle WinnerLife** (4 matchs simulés toutes les 3 minutes), **Loto /
+  Tombola** (deux tirages par jour vérifiables) et **Jackpot progressif**
+  commun, tirages et paiements calculés côté serveur ;
 - Aviator en temps réel (Socket.IO) : manche, multiplicateur et paris des
   joueurs diffusés en direct, encaissement automatique personnalisé, mise
   automatique à chaque manche et historique des crashs, avec secours HTTP ;
@@ -53,9 +55,10 @@ Application Flutter de jeux multijoueur et de tournois en francs guinéens
   d'échecs se jouent dans le jeu Échecs ; aucun espace administrateur dans
   l'application joueur, la gestion reste dans le client séparé
   `StudioProjects/gestion` ;
-- interface « Nuit d'Or » : fond nocturne, accents dorés et huit univers
+- interface « Nuit d'Or » : fond nocturne, accents dorés et onze univers
   illustrés (roulette, échecs, Aviator, machine à sous, Mines, Plinko, Roue de
-  la fortune, Penalty Kick) ; l'accueil lit
+  la fortune, Penalty Kick, Ligue WinnerLife, Loto / Tombola, Jackpot
+  progressif) ; l'accueil lit
   `/api/settings/public` et s'adapte aux décisions de Gestion WinnerLife :
   écran de maintenance avec message et bouton « Réessayer », bandeau
   d'annonce, jeux désactivés masqués (y compris les raccourcis et bandeaux
@@ -99,7 +102,7 @@ lib/
 │   ├── profile_screen.dart
 │   └── settings_screen.dart
 ├── game/                      # moteurs et plateaux (échecs en ligne)
-├── casino/                    # roulette, machine à sous, Aviator, Mines, Plinko, Roue, Penalty
+├── casino/                    # roulette, slots, Aviator, Mines, Plinko, Roue, Penalty, Ligue, Loto, Jackpot
 ├── football/                  # paris sportifs : liste, fiche match, modèles
 ├── theme/app_theme.dart       # palette « Nuit d'Or » et thème Material 3
 ├── widgets/                   # cartes d'univers, preuve sociale, dialogues, badges
@@ -300,9 +303,18 @@ jeton de session :
 | Mines — nouvelle manche | `POST /api/casino/mines/start` | `{ amountGNF, mines? }` (1 à 24 mines, 3 par défaut) |
 | Mines — révéler une case | `POST /api/casino/mines/reveal` | `{ roundId, cell }` (case 0 à 24) |
 | Mines — encaisser | `POST /api/casino/mines/cashout` | `{ roundId }` |
+| Ligue WinnerLife — état | `GET /api/casino/virtual/state` | — (configuration, journée, classement, paris et solde) |
+| Ligue WinnerLife — pari | `POST /api/casino/virtual/bet` | `{ roundId, matchId, selection, amountGNF }` (`home`, `draw`, `away`) |
+| Loto — état public | `GET /api/casino/loto/state` | — (configuration, prochain tirage, derniers résultats) |
+| Loto — acheter un ticket | `POST /api/casino/loto/tickets` | `{ numbers, amountGNF }` (5 numéros distincts de 1 à 36, 100 à 500 GNF) |
+| Loto — mes tickets | `GET /api/casino/loto/tickets/mine` | — |
+| Loto — vérifier un tirage | `GET /api/casino/loto/draws/:id/verify` | — (409 `draw_not_drawn` si le tirage n'a pas eu lieu) |
+| Jackpot progressif | `GET /api/casino/jackpot` | — (cagnotte, règles, jeux éligibles, derniers gagnants abrégés) |
 
 `GET /api/casino/config` expose les bornes de mise et les tables de gains
-(`mines`, `plinko`, `wheel`, `penalty`).
+(`mines`, `plinko`, `wheel`, `penalty`) ainsi que les règles publiques du
+`jackpot`, de la `virtual` et du `loto`. `GET /api/casino/loto/state` et
+`GET /api/casino/jackpot` restent publics même en maintenance.
 
 L'écran **Roulette** reproduit une table européenne complète façon casino en
 ligne : roue animée avec bille, tapis 0–36, chances simples (Rouge, Noir, Pair,
@@ -337,6 +349,34 @@ le gardien plonge selon des poids serveur (20, 24, 20, 12, 12, 12) et le
 multiplicateur de la zone tirée (1,09 à 1,26) n'est versé que si le gardien
 n'est pas sur la même zone (environ 96 % de retour).
 
+**Ligue WinnerLife** est une ligue de football virtuelle à 8 équipes : chaque
+journée dure 3 minutes (2 minutes de paris ouverts, 1 minute de match en
+direct) et compte 4 matchs. Le serveur génère les appariements, les cotes
+fixes en millièmes (force des équipes + avantage du terrain, marge d'environ
+8 %) et le scénario des buts, révélé minute par minute pendant le direct. Un
+pari porte sur l'issue finale d'un match (`home`, `draw`, `away`) et n'est
+accepté que pendant la phase ouverte ; le classement cumule les 30 dernières
+journées terminées.
+
+**Loto / Tombola** propose deux tirages par jour (12:00 et 20:00 UTC) sur une
+grille de 5 numéros parmi 36 ; un ticket coûte de 100 à 500 GNF et rejoint le
+prochain tirage. Le serveur publie l'empreinte SHA-256 d'une graine de
+32 octets avant le tirage, puis révèle la graine et les numéros après : chacun
+peut vérifier que les numéros découlent bien de l'empreinte. Les ventes sont
+réparties en pari mutuel : 50 % reversés aux gagnants (5/5 : 60 %, 4/5 : 25 %,
+3/5 : 15 %), le reste constituant la cagnotte du tirage suivant (`carry_in`
+/ `carry_out`).
+
+**Jackpot progressif** : 4 % de chaque mise éligible (roulette, machine à
+sous, Plinko, Roue de la fortune, Penalty Kick, Mines, Aviator, Ligue
+WinnerLife — le Loto en est exclu) alimentent une cagnotte commune dotée d'un
+capital de départ de 10 000 GNF. À chaque mise éligible, le serveur effectue
+un tirage cryptographique (1 chance sur 2 000 par mise en production) ; le
+gagnant reçoit la totalité de la cagnotte dans la même transaction que sa mise
+et la cagnotte repart du capital de départ. L'écran Jackpot affiche le montant,
+les règles, les jeux éligibles et les derniers gagnants avec des noms abrégés ;
+un journal `transactions` de type `jackpot` trace chaque gain.
+
 Règles communes :
 
 - mise minimale 100 GNF, maximale 500 000 GNF ; gain maximal 100 000 000 GNF ;
@@ -353,8 +393,13 @@ Règles communes :
   transaction atomique (mémoire ou PostgreSQL) ;
 - la roulette est européenne (un seul zéro), la machine à sous a un RTP
   théorique d'environ 96,7 %, Aviator une marge maison de 3 %, Mines et Plinko
-  un retour d'environ 97 %, la Roue de la fortune d'environ 96,25 % et Penalty
-  Kick d'environ 96 %.
+  un retour d'environ 97 %, la Roue de la fortune d'environ 96,25 %, Penalty
+  Kick d'environ 96 %, le Loto reverse 50 % des ventes en prix et le Jackpot
+  progressif est financé par 4 % des mises éligibles (sans surcoût pour le
+  joueur) ;
+- le gain du Jackpot est crédité en plus du règlement du pari, dans la même
+  transaction atomique, et ne peut jamais être crédité deux fois pour une même
+  clé d'idempotence (`jackpot_wins`).
 
 ### Aviator en temps réel
 

@@ -39,6 +39,12 @@ class GamesScreen extends StatelessWidget {
         Navigator.pushNamed(context, AppRoutes.wheel);
       case 'penalty':
         Navigator.pushNamed(context, AppRoutes.penalty);
+      case 'virtual':
+        Navigator.pushNamed(context, AppRoutes.virtual);
+      case 'loto':
+        Navigator.pushNamed(context, AppRoutes.loto);
+      case 'jackpot':
+        Navigator.pushNamed(context, AppRoutes.jackpot);
       case 'football':
         Navigator.pushNamed(context, AppRoutes.football);
     }

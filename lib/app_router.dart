@@ -1,11 +1,14 @@
 import 'package:flutter/material.dart';
 
 import 'casino/aviator_screen.dart';
+import 'casino/jackpot_screen.dart';
+import 'casino/loto_screen.dart';
 import 'casino/mines_screen.dart';
 import 'casino/penalty_screen.dart';
 import 'casino/plinko_screen.dart';
 import 'casino/roulette_screen.dart';
 import 'casino/slots_screen.dart';
+import 'casino/virtual_screen.dart';
 import 'casino/wheel_screen.dart';
 import 'football/football_screen.dart';
 import 'game/online_chess_screen.dart';
@@ -131,6 +134,15 @@ class AppRouter {
 
       case AppRoutes.penalty:
         return _page(const PenaltyScreen(), settings);
+
+      case AppRoutes.virtual:
+        return _page(const VirtualScreen(), settings);
+
+      case AppRoutes.loto:
+        return _page(const LotoScreen(), settings);
+
+      case AppRoutes.jackpot:
+        return _page(const JackpotScreen(), settings);
 
       case AppRoutes.football:
         return _page(const FootballScreen(), settings);

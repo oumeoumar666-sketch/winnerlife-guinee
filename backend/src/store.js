@@ -21,6 +21,9 @@ const { ApiError } = require('./errors');
 const { safeSecretEquals } = require('./security');
 const football = require('./football');
 const promo = require('./promo');
+const jackpot = require('./jackpot');
+const loto = require('./loto');
+const virtualLeague = require('./virtual_league');
 
 const PHONE_RE = /^\+?[0-9]{6,20}$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -139,6 +142,9 @@ const PUBLIC_CASINO_LABELS = {
   plinko: 'Plinko',
   wheel: 'Roue de la fortune',
   penalty: 'Penalty Kick',
+  virtual: 'Ligue WinnerLife',
+  loto: 'Loto',
+  jackpot: 'Jackpot',
 };
 
 /**
@@ -210,6 +216,9 @@ const APP_GAME_KEYS = Object.freeze([
   'plinko',
   'wheel',
   'penalty',
+  'virtual',
+  'loto',
+  'jackpot',
   'football',
   'tournaments',
 ]);
@@ -600,9 +609,15 @@ function validateKycInput(input = {}) {
 // ---------------------------------------------------------------------------
 
 class MemoryStore {
-  constructor({ seed = true, clock = () => Date.now(), requireKyc = false } = {}) {
+  constructor({
+    seed = true,
+    clock = () => Date.now(),
+    requireKyc = false,
+    jackpotRoll = null,
+  } = {}) {
     this.clock = clock;
     this.requireKyc = requireKyc;
+    this.jackpotRoll = jackpotRoll;
     this.users = new Map();
     this.usersByPhone = new Map();
     this.usersByEmail = new Map();
@@ -613,6 +628,18 @@ class MemoryStore {
     this.aviatorBets = new Map();
     this.aviatorBetKeys = new Map();
     this.aviatorRoundUsers = new Map();
+    this.virtualRounds = new Map();
+    this.virtualBets = new Map();
+    this.virtualBetKeys = new Map();
+    this.lotoDraws = new Map();
+    this.lotoTickets = new Map();
+    this.lotoTicketKeys = new Map();
+    this.jackpot = {
+      poolGNF: jackpot.SEED_GNF,
+      seedGNF: jackpot.SEED_GNF,
+      updatedAt: null,
+    };
+    this.jackpotWins = [];
     this.footballMatches = new Map();
     this.footballBets = new Map();
     this.footballBetKeys = new Map();
@@ -1716,6 +1743,118 @@ class MemoryStore {
       .slice(0, clampLimit(limit, 100, ADMIN_AUDIT_MAX_LIMIT));
   }
 
+  // --- Jackpot progressif -------------------------------------------------
+
+  _jackpotShouldWin(info) {
+    if (typeof this.jackpotRoll === 'function') {
+      return Boolean(this.jackpotRoll(info));
+    }
+    const denominator = jackpot.winChanceOneIn();
+    if (denominator < 1) return false;
+    return jackpot.rollWin({ denominator });
+  }
+
+  _applyJackpotMemory({ userId, stakeGNF, game, key, enabled }) {
+    if (!enabled) return { jackpot: null, transaction: null };
+    const now = new Date(this.clock());
+    const contributionGNF = jackpot.contributionFor(stakeGNF);
+    const poolWithContribution = this.jackpot.poolGNF + contributionGNF;
+    const won = this._jackpotShouldWin({
+      userId,
+      game,
+      stakeGNF,
+      key,
+      poolGNF: poolWithContribution,
+    });
+    if (!won) {
+      this.jackpot.poolGNF = poolWithContribution;
+      this.jackpot.updatedAt = now;
+      return {
+        jackpot: {
+          contributionGNF,
+          won: false,
+          prizeGNF: 0,
+          poolGNF: poolWithContribution,
+        },
+        transaction: null,
+      };
+    }
+    const prizeGNF = poolWithContribution;
+    const poolAfter = this.jackpot.seedGNF;
+    this.jackpot.poolGNF = poolAfter;
+    this.jackpot.updatedAt = now;
+    const transaction = {
+      id: newId('tx'),
+      userId,
+      kind: 'jackpot',
+      amountGNF: prizeGNF,
+      status: 'completed',
+      operator: null,
+      phoneNumber: null,
+      reference: game,
+      idempotencyKey: `jackpot:${key}`,
+      createdAt: now,
+      settledAt: now,
+    };
+    this.transactions.set(transaction.id, transaction);
+    this.jackpotWins.unshift({
+      id: newId('jwin'),
+      userId,
+      betKey: key,
+      game,
+      stakeGNF,
+      prizeGNF,
+      transactionId: transaction.id,
+      createdAt: now,
+    });
+    return {
+      jackpot: { contributionGNF, won: true, prizeGNF, poolGNF: poolAfter },
+      transaction,
+    };
+  }
+
+  _findJackpotTransactionMemory(userId, key) {
+    const wanted = `jackpot:${key}`;
+    for (const tx of this.transactions.values()) {
+      if (
+        tx.userId === userId &&
+        tx.kind === 'jackpot' &&
+        tx.idempotencyKey === wanted
+      ) {
+        return tx;
+      }
+    }
+    return null;
+  }
+
+  async findJackpotTransaction(userId, betKey) {
+    const raw = typeof betKey === 'string' ? betKey.trim() : '';
+    if (!raw) return null;
+    return this._findJackpotTransactionMemory(userId, raw);
+  }
+
+  async getJackpotState() {
+    return {
+      poolGNF: this.jackpot.poolGNF,
+      seedGNF: this.jackpot.seedGNF,
+      updatedAt: this.jackpot.updatedAt,
+    };
+  }
+
+  async listJackpotWins(limit = 10) {
+    const max = clampLimit(limit, 10, 50);
+    return this.jackpotWins.slice(0, max).map((win) => ({
+      id: win.id,
+      userId: win.userId,
+      name: publicWinnerName(this.users.get(win.userId)?.displayName),
+      game: win.game,
+      gameLabel: publicCasinoLabel(win.game),
+      prizeGNF: win.prizeGNF,
+      transactionId: win.transactionId,
+      createdAt: win.createdAt,
+    }));
+  }
+
   /**
    * Enregistre un pari de casino de façon atomique : débit de la mise, crédit
    * du gain et journal comptable en une seule opération. La clé d'idempotence
@@ -1728,6 +1867,7 @@ class MemoryStore {
     game,
     details,
     idempotencyKey,
+    jackpotEnabled = false,
   }) {
     const stakeGNF = toGnf(amountGNF);
     const payout = Number(payoutGNF);
@@ -1744,6 +1884,8 @@ class MemoryStore {
       return {
         bet: existing,
         transaction: this.transactions.get(existing.transactionId),
+        jackpot: existing.details?.jackpot ?? null,
+        jackpotTransaction: this._findJackpotTransactionMemory(userId, key),
         balanceGNF: existing.balanceAfterGNF,
         duplicated: true,
       };
@@ -1754,8 +1896,16 @@ class MemoryStore {
       throw new ApiError('insufficient_funds', 'Solde insuffisant');
     }
 
+    const jackpotResult = this._applyJackpotMemory({
+      userId,
+      stakeGNF,
+      game: gameCode,
+      key,
+      enabled: jackpotEnabled,
+    });
+    const jackpotPrizeGNF = jackpotResult.jackpot?.prizeGNF ?? 0;
     const netGNF = payout - stakeGNF;
-    const balanceAfterGNF = balance + netGNF;
+    const balanceAfterGNF = balance + netGNF + jackpotPrizeGNF;
     this.wallets.set(userId, balanceAfterGNF);
 
     const now = new Date(this.clock());
@@ -1774,6 +1924,8 @@ class MemoryStore {
     };
     this.transactions.set(transaction.id, transaction);
 
+    const storedDetails = JSON.parse(JSON.stringify(details ?? {}));
+    if (jackpotResult.jackpot) storedDetails.jackpot = jackpotResult.jackpot;
     const bet = {
       id: newId('bet'),
       userId,
@@ -1782,13 +1934,20 @@ class MemoryStore {
       payoutGNF: payout,
       netGNF,
       balanceAfterGNF,
-      details: JSON.parse(JSON.stringify(details ?? {})),
+      details: storedDetails,
       transactionId: transaction.id,
       idempotencyKey: key,
       createdAt: now,
     };
     this.casinoBets.set(`${userId}:${key}`, bet);
-    return { bet, transaction, balanceGNF: balanceAfterGNF, duplicated: false };
+    return {
+      bet,
+      transaction,
+      jackpot: jackpotResult.jackpot,
+      jackpotTransaction: jackpotResult.transaction,
+      balanceGNF: balanceAfterGNF,
+      duplicated: false,
+    };
   }
 
   /**
@@ -1796,7 +1955,13 @@ class MemoryStore {
    * l'état de la grille (positions des mines incluses, jamais renvoyées au
    * client avant la fin de la manche). Une seule manche active par joueur.
    */
-  async startMinesRound({ userId, amountGNF, details, idempotencyKey }) {
+  async startMinesRound({
+    userId,
+    amountGNF,
+    details,
+    idempotencyKey,
+    jackpotEnabled = false,
+  }) {
     const stakeGNF = toGnf(amountGNF);
     const key = normalizeIdempotencyKey(idempotencyKey);
     this._requireUser(userId);
@@ -1806,6 +1971,8 @@ class MemoryStore {
       return {
         bet: existing,
         transaction: this.transactions.get(existing.transactionId),
+        jackpot: existing.details?.jackpot ?? null,
+        jackpotTransaction: this._findJackpotTransactionMemory(userId, key),
         balanceGNF: existing.balanceAfterGNF,
         duplicated: true,
       };
@@ -1830,7 +1997,15 @@ class MemoryStore {
       throw new ApiError('insufficient_funds', 'Solde insuffisant');
     }
 
-    const balanceAfterGNF = balance - stakeGNF;
+    const jackpotResult = this._applyJackpotMemory({
+      userId,
+      stakeGNF,
+      game: 'mines',
+      key,
+      enabled: jackpotEnabled,
+    });
+    const jackpotPrizeGNF = jackpotResult.jackpot?.prizeGNF ?? 0;
+    const balanceAfterGNF = balance - stakeGNF + jackpotPrizeGNF;
     this.wallets.set(userId, balanceAfterGNF);
 
     const now = new Date(this.clock());
@@ -1849,6 +2024,8 @@ class MemoryStore {
     };
     this.transactions.set(transaction.id, transaction);
 
+    const storedDetails = JSON.parse(JSON.stringify(details ?? {}));
+    if (jackpotResult.jackpot) storedDetails.jackpot = jackpotResult.jackpot;
     const bet = {
       id: newId('bet'),
       userId,
@@ -1857,13 +2034,20 @@ class MemoryStore {
       payoutGNF: 0,
       netGNF: -stakeGNF,
       balanceAfterGNF,
-      details: JSON.parse(JSON.stringify(details ?? {})),
+      details: storedDetails,
       transactionId: transaction.id,
       idempotencyKey: key,
       createdAt: now,
     };
     this.casinoBets.set(`${userId}:${key}`, bet);
-    return { bet, transaction, balanceGNF: balanceAfterGNF, duplicated: false };
+    return {
+      bet,
+      transaction,
+      jackpot: jackpotResult.jackpot,
+      jackpotTransaction: jackpotResult.transaction,
+      balanceGNF: balanceAfterGNF,
+      duplicated: false,
+    };
   }
 
   async getActiveMinesRound(userId) {
@@ -2038,6 +2222,7 @@ class MemoryStore {
     amountGNF,
     autoCashoutCents = null,
     idempotencyKey,
+    jackpotEnabled = false,
   }) {
     this._requireUser(userId);
     const key = normalizeIdempotencyKey(idempotencyKey);
@@ -2045,6 +2230,9 @@ class MemoryStore {
     if (existing) {
       return {
         bet: existing,
+        transaction: this.transactions.get(existing.transactionId) ?? null,
+        jackpot: existing.jackpot ?? null,
+        jackpotTransaction: this._findJackpotTransactionMemory(userId, key),
         balanceGNF: existing.balanceAfterGNF,
         duplicated: true,
       };
@@ -2077,7 +2265,15 @@ class MemoryStore {
     if (balance < stakeGNF) {
       throw new ApiError('insufficient_funds', 'Solde insuffisant');
     }
-    const balanceAfterGNF = balance - stakeGNF;
+    const jackpotResult = this._applyJackpotMemory({
+      userId,
+      stakeGNF,
+      game: 'aviator',
+      key,
+      enabled: jackpotEnabled,
+    });
+    const jackpotPrizeGNF = jackpotResult.jackpot?.prizeGNF ?? 0;
+    const balanceAfterGNF = balance - stakeGNF + jackpotPrizeGNF;
     this.wallets.set(userId, balanceAfterGNF);
 
     const now = new Date(this.clock());
@@ -2110,13 +2306,21 @@ class MemoryStore {
       transactionId: transaction.id,
       payoutTransactionId: null,
       idempotencyKey: key,
+      jackpot: jackpotResult.jackpot,
       createdAt: now,
       settledAt: null,
     };
     this.aviatorBets.set(bet.id, bet);
     this.aviatorBetKeys.set(`${userId}:${key}`, bet.id);
     this.aviatorRoundUsers.set(roundKey, bet.id);
-    return { bet, transaction, balanceGNF: balanceAfterGNF, duplicated: false };
+    return {
+      bet,
+      transaction,
+      jackpot: jackpotResult.jackpot,
+      jackpotTransaction: jackpotResult.transaction,
+      balanceGNF: balanceAfterGNF,
+      duplicated: false,
+    };
   }
 
   async settleAviatorBet({ betId, cashoutCents, payoutGNF }) {
@@ -2216,6 +2420,612 @@ class MemoryStore {
       refunded += 1;
     }
     return refunded;
+  }
+
+  // --- Ligue virtuelle WinnerLife ----------------------------------------
+
+  _cloneVirtualRound(round) {
+    if (!round) return null;
+    return {
+      ...round,
+      createdAt: new Date(round.createdAt),
+      startsAt: new Date(round.startsAt),
+      endsAt: new Date(round.endsAt),
+      settledAt: round.settledAt ? new Date(round.settledAt) : null,
+      matches: (round.matches ?? []).map((match) => ({
+        ...match,
+        events: (match.events ?? []).map((event) => ({ ...event })),
+      })),
+    };
+  }
+
+  _mapVirtualBetMemory(bet) {
+    if (!bet) return null;
+    const round = this.virtualRounds.get(bet.roundId) ?? null;
+    const match =
+      round?.matches.find((candidate) => candidate.id === bet.matchId) ?? null;
+    return {
+      ...bet,
+      jackpot: bet.jackpot ? { ...bet.jackpot } : null,
+      roundNumber: round?.number ?? null,
+      homeTeam: match?.homeTeam ?? null,
+      awayTeam: match?.awayTeam ?? null,
+    };
+  }
+
+  async createVirtualRound(round) {
+    if (!round || !round.id) throw new Error('Journée virtuelle invalide');
+    const record = {
+      id: round.id,
+      number: Number(round.number),
+      status: 'open',
+      createdAt: new Date(round.createdAt ?? this.clock()),
+      startsAt: new Date(round.startsAt),
+      endsAt: new Date(round.endsAt),
+      settledAt: null,
+      matches: (round.matches ?? []).map((match, index) => ({
+        id: match.id,
+        position: Number.isInteger(match.position) ? match.position : index,
+        homeTeam: match.homeTeam,
+        awayTeam: match.awayTeam,
+        homeOddsMilli: Number(match.homeOddsMilli),
+        drawOddsMilli: Number(match.drawOddsMilli),
+        awayOddsMilli: Number(match.awayOddsMilli),
+        status: 'scheduled',
+        homeGoals: Number(match.homeGoals ?? 0),
+        awayGoals: Number(match.awayGoals ?? 0),
+        events: Array.isArray(match.events)
+          ? match.events.map((event) => ({
+              minute: Number(event.minute),
+              side: event.side,
+            }))
+          : [],
+      })),
+    };
+    this.virtualRounds.set(record.id, record);
+    return this._cloneVirtualRound(record);
+  }
+
+  async latestVirtualRound() {
+    let latest = null;
+    for (const round of this.virtualRounds.values()) {
+      if (!latest || round.number > latest.number) latest = round;
+    }
+    return this._cloneVirtualRound(latest);
+  }
+
+  async listVirtualRounds({ limit = 30, finishedOnly = true } = {}) {
+    return [...this.virtualRounds.values()]
+      .filter((round) => !finishedOnly || round.status === 'finished')
+      .sort((a, b) => b.number - a.number)
+      .slice(0, clampLimit(limit, 30, 100))
+      .map((round) => this._cloneVirtualRound(round));
+  }
+
+  _findVirtualBetByKey(userId, key) {
+    const betId = this.virtualBetKeys.get(`${userId}:${key}`);
+    return betId ? this.virtualBets.get(betId) ?? null : null;
+  }
+
+  async findVirtualBetByKey(userId, idempotencyKey) {
+    const key =
+      typeof idempotencyKey === 'string' ? idempotencyKey.trim() : '';
+    if (!key) return null;
+    const bet = this._findVirtualBetByKey(userId, key);
+    return bet ? this._mapVirtualBetMemory(bet) : null;
+  }
+
+  async listVirtualBetsByUser(userId, { limit = 20 } = {}) {
+    return [...this.virtualBets.values()]
+      .filter((bet) => bet.userId === userId)
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      .slice(0, clampLimit(limit, 20, 100))
+      .map((bet) => this._mapVirtualBetMemory(bet));
+  }
+
+  async placeVirtualBet({
+    userId,
+    roundId,
+    matchId,
+    selection,
+    amountGNF,
+    idempotencyKey,
+    nowMs = this.clock(),
+    jackpotEnabled = false,
+  }) {
+    this._requireUser(userId);
+    const key = normalizeIdempotencyKey(idempotencyKey);
+    const existing = this._findVirtualBetByKey(userId, key);
+    if (existing) {
+      return {
+        bet: this._mapVirtualBetMemory(existing),
+        transaction: this.transactions.get(existing.transactionId) ?? null,
+        jackpot: existing.jackpot ?? null,
+        jackpotTransaction: this._findJackpotTransactionMemory(userId, key),
+        balanceGNF: existing.balanceAfterGNF,
+        duplicated: true,
+      };
+    }
+    const stakeGNF = Number(amountGNF);
+    if (
+      !Number.isInteger(stakeGNF) ||
+      stakeGNF < virtualLeague.MIN_STAKE_GNF ||
+      stakeGNF > virtualLeague.MAX_STAKE_GNF
+    ) {
+      throw new ApiError('invalid_bet', 'Mise invalide : 100 à 500 000 GNF');
+    }
+    const side = String(selection ?? '').trim();
+    if (!virtualLeague.SELECTIONS.includes(side)) {
+      throw new ApiError('invalid_selection', 'Sélection invalide');
+    }
+    const round = this.virtualRounds.get(String(roundId ?? ''));
+    if (!round) {
+      throw new ApiError('round_not_found', 'Journée introuvable', 404);
+    }
+    const now = Number(nowMs);
+    if (
+      round.status !== 'open' ||
+      !Number.isFinite(now) ||
+      now >= round.startsAt.getTime()
+    ) {
+      throw new ApiError(
+        'betting_closed',
+        'Les paris sont fermés pour cette journée',
+        409,
+      );
+    }
+    const match = round.matches.find(
+      (candidate) => candidate.id === String(matchId ?? ''),
+    );
+    if (!match) {
+      throw new ApiError('match_not_found', 'Match introuvable', 404);
+    }
+    const oddsMilli =
+      side === 'home'
+        ? match.homeOddsMilli
+        : side === 'draw'
+          ? match.drawOddsMilli
+          : match.awayOddsMilli;
+    if (!Number.isInteger(oddsMilli) || oddsMilli < 100) {
+      throw new Error('Cote virtuelle invalide');
+    }
+    const balance = this.wallets.get(userId) ?? 0;
+    if (balance < stakeGNF) {
+      throw new ApiError('insufficient_funds', 'Solde insuffisant');
+    }
+    const jackpotResult = this._applyJackpotMemory({
+      userId,
+      stakeGNF,
+      game: 'virtual',
+      key,
+      enabled: jackpotEnabled,
+    });
+    const jackpotPrizeGNF = jackpotResult.jackpot?.prizeGNF ?? 0;
+    const balanceAfterGNF = balance - stakeGNF + jackpotPrizeGNF;
+    this.wallets.set(userId, balanceAfterGNF);
+
+    const createdAt = new Date(this.clock());
+    const transaction = {
+      id: newId('tx'),
+      userId,
+      kind: 'casino_bet',
+      amountGNF: -stakeGNF,
+      status: 'completed',
+      operator: null,
+      phoneNumber: null,
+      reference: 'virtual',
+      idempotencyKey: key,
+      createdAt,
+      settledAt: createdAt,
+    };
+    this.transactions.set(transaction.id, transaction);
+
+    const bet = {
+      id: newId('vbet'),
+      roundId: round.id,
+      matchId: match.id,
+      userId,
+      selection: side,
+      oddsMilli,
+      stakeGNF,
+      status: 'pending',
+      payoutGNF: 0,
+      netGNF: -stakeGNF,
+      balanceAfterGNF,
+      transactionId: transaction.id,
+      payoutTransactionId: null,
+      idempotencyKey: key,
+      jackpot: jackpotResult.jackpot,
+      createdAt,
+      settledAt: null,
+    };
+    this.virtualBets.set(bet.id, bet);
+    this.virtualBetKeys.set(`${userId}:${key}`, bet.id);
+    return {
+      bet: this._mapVirtualBetMemory(bet),
+      transaction,
+      jackpot: jackpotResult.jackpot,
+      jackpotTransaction: jackpotResult.transaction,
+      balanceGNF: balanceAfterGNF,
+      duplicated: false,
+    };
+  }
+
+  async settleVirtualRound({ roundId, settledAt = this.clock() }) {
+    const round = this.virtualRounds.get(String(roundId ?? ''));
+    if (!round) {
+      throw new ApiError('round_not_found', 'Journée introuvable', 404);
+    }
+    if (round.status === 'finished') {
+      return {
+        round: this._cloneVirtualRound(round),
+        settled: 0,
+        won: 0,
+        lost: 0,
+        paidGNF: 0,
+        duplicated: true,
+      };
+    }
+    const now = settledAt instanceof Date ? settledAt : new Date(settledAt);
+    const outcomes = new Map(
+      round.matches.map((match) => [match.id, virtualLeague.outcomeOf(match)]),
+    );
+    let wonCount = 0;
+    let lostCount = 0;
+    let paidGNF = 0;
+    for (const bet of this.virtualBets.values()) {
+      if (bet.roundId !== round.id || bet.status !== 'pending') continue;
+      const outcome = outcomes.get(bet.matchId);
+      const won = outcome === bet.selection;
+      if (won) {
+        const payoutGNF = Math.floor((bet.stakeGNF * bet.oddsMilli) / 1000);
+        const currentBalance = this.wallets.get(bet.userId) ?? 0;
+        const newBalance = currentBalance + payoutGNF;
+        this.wallets.set(bet.userId, newBalance);
+        const tx = {
+          id: newId('tx'),
+          userId: bet.userId,
+          kind: 'casino_bet',
+          amountGNF: payoutGNF,
+          status: 'completed',
+          operator: null,
+          phoneNumber: null,
+          reference: 'virtual',
+          idempotencyKey: `virtual-payout:${bet.id}`,
+          createdAt: now,
+          settledAt: now,
+        };
+        this.transactions.set(tx.id, tx);
+        bet.status = 'won';
+        bet.payoutGNF = payoutGNF;
+        bet.netGNF = payoutGNF - bet.stakeGNF;
+        bet.balanceAfterGNF = newBalance;
+        bet.payoutTransactionId = tx.id;
+        bet.settledAt = now;
+        wonCount += 1;
+        paidGNF += payoutGNF;
+      } else {
+        bet.status = 'lost';
+        bet.settledAt = now;
+        lostCount += 1;
+      }
+    }
+    round.status = 'finished';
+    round.settledAt = now;
+    for (const match of round.matches) match.status = 'finished';
+    return {
+      round: this._cloneVirtualRound(round),
+      settled: wonCount + lostCount,
+      won: wonCount,
+      lost: lostCount,
+      paidGNF,
+      duplicated: false,
+    };
+  }
+
+  // --- Loto / Tombola biquotidien ----------------------------------------
+
+  _cloneLotoDraw(draw) {
+    if (!draw) return null;
+    return {
+      ...draw,
+      scheduledAt: new Date(draw.scheduledAt),
+      createdAt: new Date(draw.createdAt),
+      drawnAt: draw.drawnAt ? new Date(draw.drawnAt) : null,
+      numbers: Array.isArray(draw.numbers) ? [...draw.numbers] : null,
+      tiers: Array.isArray(draw.tiers)
+        ? draw.tiers.map((tier) => ({ ...tier }))
+        : null,
+    };
+  }
+
+  _cloneLotoTicket(ticket) {
+    if (!ticket) return null;
+    return {
+      ...ticket,
+      numbers: [...(ticket.numbers ?? [])],
+      createdAt: new Date(ticket.createdAt),
+      settledAt: ticket.settledAt ? new Date(ticket.settledAt) : null,
+    };
+  }
+
+  _latestLotoCarryOut() {
+    const drawn = [...this.lotoDraws.values()]
+      .filter((draw) => draw.status === 'drawn')
+      .sort((a, b) => b.scheduledAt.getTime() - a.scheduledAt.getTime());
+    return drawn.length ? drawn[0].carryOutGNF : 0;
+  }
+
+  async createLotoDraw({
+    id,
+    scheduledAt,
+    seed,
+    seedHash,
+    carryInGNF = null,
+  }) {
+    if (this.lotoDraws.has(id)) {
+      throw new ApiError('duplicate_draw', 'Tirage déjà programmé', 409);
+    }
+    const carryIn =
+      Number.isSafeInteger(carryInGNF) && carryInGNF >= 0
+        ? carryInGNF
+        : this._latestLotoCarryOut();
+    const draw = {
+      id,
+      scheduledAt: new Date(scheduledAt),
+      status: 'open',
+      seed,
+      seedHash,
+      numbers: null,
+      carryInGNF: carryIn,
+      salesGNF: 0,
+      prizePoolGNF: 0,
+      paidGNF: 0,
+      carryOutGNF: 0,
+      tiers: null,
+      drawnAt: null,
+      createdAt: new Date(this.clock()),
+    };
+    this.lotoDraws.set(draw.id, draw);
+    return this._cloneLotoDraw(draw);
+  }
+
+  async getLotoDraw(id) {
+    return this._cloneLotoDraw(this.lotoDraws.get(String(id ?? '')) ?? null);
+  }
+
+  async listDueLotoDraws(now = Date.now()) {
+    const at = now instanceof Date ? now.getTime() : new Date(now).getTime();
+    return [...this.lotoDraws.values()]
+      .filter(
+        (draw) =>
+          draw.status === 'open' && draw.scheduledAt.getTime() <= at,
+      )
+      .sort((a, b) => a.scheduledAt.getTime() - b.scheduledAt.getTime())
+      .map((draw) => this._cloneLotoDraw(draw));
+  }
+
+  async getUpcomingLotoDraw(now = Date.now()) {
+    const at = now instanceof Date ? now.getTime() : new Date(now).getTime();
+    const upcoming = [...this.lotoDraws.values()]
+      .filter(
+        (draw) =>
+          draw.status === 'open' && draw.scheduledAt.getTime() > at,
+      )
+      .sort((a, b) => a.scheduledAt.getTime() - b.scheduledAt.getTime());
+    return upcoming.length ? this._cloneLotoDraw(upcoming[0]) : null;
+  }
+
+  async listDrawnLotoDraws(limit = 10) {
+    return [...this.lotoDraws.values()]
+      .filter((draw) => draw.status === 'drawn')
+      .sort((a, b) => b.scheduledAt.getTime() - a.scheduledAt.getTime())
+      .slice(0, clampLimit(limit, 10, 50))
+      .map((draw) => this._cloneLotoDraw(draw));
+  }
+
+  async getLotoDrawSales(drawId) {
+    let salesGNF = 0;
+    let ticketsCount = 0;
+    for (const ticket of this.lotoTickets.values()) {
+      if (ticket.drawId !== drawId) continue;
+      salesGNF += ticket.stakeGNF;
+      ticketsCount += 1;
+    }
+    return { salesGNF, ticketsCount };
+  }
+
+  _findLotoTicketByKey(userId, key) {
+    const ticketId = this.lotoTicketKeys.get(`${userId}:${key}`);
+    return ticketId ? this.lotoTickets.get(ticketId) ?? null : null;
+  }
+
+  async findLotoTicketByKey(userId, idempotencyKey) {
+    const key =
+      typeof idempotencyKey === 'string' ? idempotencyKey.trim() : '';
+    if (!key) return null;
+    const ticket = this._findLotoTicketByKey(userId, key);
+    return ticket ? this._cloneLotoTicket(ticket) : null;
+  }
+
+  async placeLotoTicket({
+    userId,
+    numbers,
+    stakeGNF,
+    idempotencyKey,
+    nowMs = this.clock(),
+  }) {
+    this._requireUser(userId);
+    const key = normalizeIdempotencyKey(idempotencyKey);
+    const existing = this._findLotoTicketByKey(userId, key);
+    if (existing) {
+      const transaction = this.transactions.get(existing.transactionId) ?? null;
+      const draw = this.lotoDraws.get(existing.drawId) ?? null;
+      return {
+        ticket: this._cloneLotoTicket(existing),
+        draw: this._cloneLotoDraw(draw),
+        transaction,
+        balanceGNF: this.wallets.get(userId) ?? 0,
+        duplicated: true,
+      };
+    }
+    const picked = loto.normalizeTicketNumbers(numbers);
+    const stake = loto.normalizeTicketStake(stakeGNF);
+    const at = nowMs instanceof Date ? nowMs.getTime() : Number(nowMs);
+    const nowDate = new Date(Number.isFinite(at) ? at : this.clock());
+    const upcoming = [...this.lotoDraws.values()]
+      .filter(
+        (draw) =>
+          draw.status === 'open' && draw.scheduledAt.getTime() > nowDate.getTime(),
+      )
+      .sort((a, b) => a.scheduledAt.getTime() - b.scheduledAt.getTime());
+    if (!upcoming.length) {
+      throw new ApiError(
+        'loto_unavailable',
+        'Aucun tirage ouvert pour le moment',
+        409,
+      );
+    }
+    const draw = upcoming[0];
+    const balance = this.wallets.get(userId) ?? 0;
+    if (balance < stake) {
+      throw new ApiError('insufficient_funds', 'Solde insuffisant');
+    }
+    const balanceAfterGNF = balance - stake;
+    this.wallets.set(userId, balanceAfterGNF);
+
+    const now = new Date(this.clock());
+    const transaction = {
+      id: newId('tx'),
+      userId,
+      kind: 'casino_bet',
+      amountGNF: -stake,
+      status: 'completed',
+      operator: null,
+      phoneNumber: null,
+      reference: 'loto',
+      idempotencyKey: key,
+      createdAt: now,
+      settledAt: now,
+    };
+    this.transactions.set(transaction.id, transaction);
+
+    const ticket = {
+      id: newId('loto_ticket'),
+      drawId: draw.id,
+      userId,
+      numbers: picked,
+      stakeGNF: stake,
+      status: 'pending',
+      matches: 0,
+      prizeGNF: 0,
+      transactionId: transaction.id,
+      payoutTransactionId: null,
+      idempotencyKey: key,
+      createdAt: now,
+      settledAt: null,
+    };
+    this.lotoTickets.set(ticket.id, ticket);
+    this.lotoTicketKeys.set(`${userId}:${key}`, ticket.id);
+    return {
+      ticket: this._cloneLotoTicket(ticket),
+      draw: this._cloneLotoDraw(draw),
+      transaction,
+      balanceGNF: balanceAfterGNF,
+      duplicated: false,
+    };
+  }
+
+  async listLotoTicketsByUser(userId, { limit = 30 } = {}) {
+    return [...this.lotoTickets.values()]
+      .filter((ticket) => ticket.userId === userId)
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      .slice(0, clampLimit(limit, 30, 100))
+      .map((ticket) => this._cloneLotoTicket(ticket));
+  }
+
+  async settleLotoDraw({ drawId, numbers, drawnAt = this.clock() }) {
+    const draw = this.lotoDraws.get(String(drawId ?? ''));
+    if (!draw) {
+      throw new ApiError('draw_not_found', 'Tirage introuvable', 404);
+    }
+    if (draw.status === 'drawn') {
+      return {
+        draw: this._cloneLotoDraw(draw),
+        tickets: [],
+        salesGNF: draw.salesGNF,
+        prizePoolGNF: draw.prizePoolGNF,
+        paidGNF: draw.paidGNF,
+        carryOutGNF: draw.carryOutGNF,
+        tiers: draw.tiers ?? [],
+        duplicated: true,
+      };
+    }
+    const drawNumbers = loto.normalizeTicketNumbers(numbers);
+    const tickets = [...this.lotoTickets.values()]
+      .filter((ticket) => ticket.drawId === draw.id)
+      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+    const settlement = loto.computeLotoSettlement({
+      tickets: tickets.map((ticket) => ({
+        id: ticket.id,
+        numbers: ticket.numbers,
+        stakeGNF: ticket.stakeGNF,
+      })),
+      carryInGNF: draw.carryInGNF,
+      drawNumbers,
+    });
+    const settledById = new Map(
+      settlement.tickets.map((entry) => [entry.id, entry]),
+    );
+    const now = drawnAt instanceof Date ? drawnAt : new Date(drawnAt);
+    const settledTickets = [];
+    for (const ticket of tickets) {
+      const outcome = settledById.get(ticket.id);
+      const prizeGNF = outcome?.prizeGNF ?? 0;
+      ticket.matches = outcome?.matches ?? 0;
+      ticket.prizeGNF = prizeGNF;
+      ticket.status = prizeGNF > 0 ? 'won' : 'lost';
+      ticket.settledAt = now;
+      if (prizeGNF > 0) {
+        const currentBalance = this.wallets.get(ticket.userId) ?? 0;
+        const newBalance = currentBalance + prizeGNF;
+        this.wallets.set(ticket.userId, newBalance);
+        const tx = {
+          id: newId('tx'),
+          userId: ticket.userId,
+          kind: 'casino_bet',
+          amountGNF: prizeGNF,
+          status: 'completed',
+          operator: null,
+          phoneNumber: null,
+          reference: 'loto',
+          idempotencyKey: `loto-payout:${ticket.id}`,
+          createdAt: now,
+          settledAt: now,
+        };
+        this.transactions.set(tx.id, tx);
+        ticket.payoutTransactionId = tx.id;
+      }
+      settledTickets.push(this._cloneLotoTicket(ticket));
+    }
+    draw.status = 'drawn';
+    draw.numbers = [...drawNumbers];
+    draw.salesGNF = settlement.salesGNF;
+    draw.prizePoolGNF = settlement.prizePoolGNF;
+    draw.paidGNF = settlement.paidGNF;
+    draw.carryOutGNF = settlement.carryOutGNF;
+    draw.tiers = settlement.tiers.map((tier) => ({ ...tier }));
+    draw.drawnAt = now;
+    return {
+      draw: this._cloneLotoDraw(draw),
+      tickets: settledTickets,
+      salesGNF: draw.salesGNF,
+      prizePoolGNF: draw.prizePoolGNF,
+      paidGNF: draw.paidGNF,
+      carryOutGNF: draw.carryOutGNF,
+      tiers: draw.tiers,
+      duplicated: false,
+    };
   }
 
   async createDeposit({ userId, amountGNF, operator, phoneNumber, idempotencyKey }) {
@@ -4280,9 +5090,10 @@ async function withTransaction(pool, work) {
 }
 
 class PostgresStore {
-  constructor(pool, { requireKyc = false } = {}) {
+  constructor(pool, { requireKyc = false, jackpotRoll = null } = {}) {
     this.pool = pool;
     this.requireKyc = requireKyc;
+    this.jackpotRoll = jackpotRoll;
   }
 
   _mapTournament(row, players) {
@@ -5684,6 +6495,7 @@ class PostgresStore {
     game,
     details,
     idempotencyKey,
+    jackpotEnabled = false,
   }) {
     const stakeGNF = toGnf(amountGNF);
     const payout = Number(payoutGNF);
@@ -5705,11 +6517,18 @@ class PostgresStore {
           'select * from transactions where id = $1',
           [bet.transactionId],
         );
+        const jackpotTransaction = await this._findJackpotTransaction(
+          client,
+          userId,
+          key,
+        );
         return {
           bet,
           transaction: transaction.rowCount
             ? this._mapTransaction(transaction.rows[0])
             : null,
+          jackpot: bet.details?.jackpot ?? null,
+          jackpotTransaction,
           balanceGNF: bet.balanceAfterGNF,
           duplicated: true,
         };
@@ -5720,12 +6539,20 @@ class PostgresStore {
         throw new ApiError('insufficient_funds', 'Solde insuffisant');
       }
 
+      const jp = await this._applyJackpotTx(client, {
+        userId,
+        stakeGNF,
+        game: gameCode,
+        key,
+        enabled: jackpotEnabled,
+      });
+      const jackpotPrizeGNF = jp.jackpot?.prizeGNF ?? 0;
       const netGNF = payout - stakeGNF;
-      const balanceAfterGNF = balance + netGNF;
+      const balanceAfterGNF = balance + netGNF + jackpotPrizeGNF;
       await client.query(
         `update wallets set balance_gnf = balance_gnf + $1::bigint, updated_at = now()
           where user_id = $2`,
-        [netGNF, userId],
+        [netGNF + jackpotPrizeGNF, userId],
       );
 
       const transactionId = newId('tx');
@@ -5737,6 +6564,8 @@ class PostgresStore {
         [transactionId, userId, netGNF, gameCode, key],
       );
 
+      const storedDetails = { ...(details ?? {}) };
+      if (jp.jackpot) storedDetails.jackpot = jp.jackpot;
       const betId = newId('bet');
       const insertedBet = await client.query(
         `insert into casino_bets
@@ -5753,7 +6582,7 @@ class PostgresStore {
           payout,
           netGNF,
           balanceAfterGNF,
-          JSON.stringify(details ?? {}),
+          JSON.stringify(storedDetails),
           transactionId,
           key,
         ],
@@ -5762,6 +6591,8 @@ class PostgresStore {
       return {
         bet: this._mapCasinoBet(insertedBet.rows[0]),
         transaction: this._mapTransaction(insertedTransaction.rows[0]),
+        jackpot: jp.jackpot,
+        jackpotTransaction: jp.transaction,
         balanceGNF: balanceAfterGNF,
         duplicated: false,
       };
@@ -5773,7 +6604,13 @@ class PostgresStore {
    * manche active, débite la mise et écrit la ligne `transactions` dans la
    * même transaction SQL.
    */
-  async startMinesRound({ userId, amountGNF, details, idempotencyKey }) {
+  async startMinesRound({
+    userId,
+    amountGNF,
+    details,
+    idempotencyKey,
+    jackpotEnabled = false,
+  }) {
     const stakeGNF = toGnf(amountGNF);
     const key = normalizeIdempotencyKey(idempotencyKey);
 
@@ -5790,11 +6627,18 @@ class PostgresStore {
           'select * from transactions where id = $1',
           [bet.transactionId],
         );
+        const jackpotTransaction = await this._findJackpotTransaction(
+          client,
+          userId,
+          key,
+        );
         return {
           bet,
           transaction: transaction.rowCount
             ? this._mapTransaction(transaction.rows[0])
             : null,
+          jackpot: bet.details?.jackpot ?? null,
+          jackpotTransaction,
           balanceGNF: bet.balanceAfterGNF,
           duplicated: true,
         };
@@ -5825,11 +6669,19 @@ class PostgresStore {
       if (balance < stakeGNF) {
         throw new ApiError('insufficient_funds', 'Solde insuffisant');
       }
-      const balanceAfterGNF = balance - stakeGNF;
+      const jp = await this._applyJackpotTx(client, {
+        userId,
+        stakeGNF,
+        game: 'mines',
+        key,
+        enabled: jackpotEnabled,
+      });
+      const jackpotPrizeGNF = jp.jackpot?.prizeGNF ?? 0;
+      const balanceAfterGNF = balance - stakeGNF + jackpotPrizeGNF;
       await client.query(
-        `update wallets set balance_gnf = balance_gnf - $1::bigint, updated_at = now()
+        `update wallets set balance_gnf = balance_gnf + $1::bigint, updated_at = now()
           where user_id = $2`,
-        [stakeGNF, userId],
+        [-stakeGNF + jackpotPrizeGNF, userId],
       );
 
       const transactionId = newId('tx');
@@ -5841,6 +6693,8 @@ class PostgresStore {
         [transactionId, userId, -stakeGNF, key],
       );
 
+      const storedDetails = { ...(details ?? {}) };
+      if (jp.jackpot) storedDetails.jackpot = jp.jackpot;
       const betId = newId('bet');
       const insertedBet = await client.query(
         `insert into casino_bets
@@ -5855,7 +6709,7 @@ class PostgresStore {
           stakeGNF,
           -stakeGNF,
           balanceAfterGNF,
-          JSON.stringify(details ?? {}),
+          JSON.stringify(storedDetails),
           transactionId,
           key,
         ],
@@ -5864,6 +6718,8 @@ class PostgresStore {
       return {
         bet: this._mapCasinoBet(insertedBet.rows[0]),
         transaction: this._mapTransaction(insertedTransaction.rows[0]),
+        jackpot: jp.jackpot,
+        jackpotTransaction: jp.transaction,
         balanceGNF: balanceAfterGNF,
         duplicated: false,
       };
@@ -5974,6 +6830,14 @@ class PostgresStore {
   // --- Aviator ----------------------------------------------------------
 
   _mapAviatorBet(row) {
+    let jackpot = row.jackpot ?? null;
+    if (typeof jackpot === 'string') {
+      try {
+        jackpot = JSON.parse(jackpot);
+      } catch (_) {
+        jackpot = null;
+      }
+    }
     return {
       id: row.id,
       roundId: row.round_id,
@@ -5992,6 +6856,7 @@ class PostgresStore {
       transactionId: row.transaction_id ?? null,
       payoutTransactionId: row.payout_transaction_id ?? null,
       idempotencyKey: row.idempotency_key,
+      jackpot,
       createdAt: row.created_at,
       settledAt: row.settled_at,
     };
@@ -6088,6 +6953,7 @@ class PostgresStore {
     amountGNF,
     autoCashoutCents = null,
     idempotencyKey,
+    jackpotEnabled = false,
   }) {
     const key = normalizeIdempotencyKey(idempotencyKey);
     const stakeGNF = Number(amountGNF);
@@ -6113,9 +6979,22 @@ class PostgresStore {
       );
       if (existing.rowCount) {
         const bet = this._mapAviatorBet(existing.rows[0]);
+        const transaction = await client.query(
+          'select * from transactions where id = $1',
+          [bet.transactionId],
+        );
+        const jackpotTransaction = await this._findJackpotTransaction(
+          client,
+          userId,
+          key,
+        );
         return {
           bet,
-          transaction: null,
+          transaction: transaction.rowCount
+            ? this._mapTransaction(transaction.rows[0])
+            : null,
+          jackpot: bet.jackpot ?? null,
+          jackpotTransaction,
           balanceGNF: bet.balanceAfterGNF,
           duplicated: true,
         };
@@ -6137,12 +7016,20 @@ class PostgresStore {
       if (balance < stakeGNF) {
         throw new ApiError('insufficient_funds', 'Solde insuffisant');
       }
-      const balanceAfterGNF = balance - stakeGNF;
+      const jp = await this._applyJackpotTx(client, {
+        userId,
+        stakeGNF,
+        game: 'aviator',
+        key,
+        enabled: jackpotEnabled,
+      });
+      const jackpotPrizeGNF = jp.jackpot?.prizeGNF ?? 0;
+      const balanceAfterGNF = balance - stakeGNF + jackpotPrizeGNF;
       await client.query(
         `update wallets
-            set balance_gnf = balance_gnf - $1::bigint, updated_at = now()
+            set balance_gnf = balance_gnf + $1::bigint, updated_at = now()
           where user_id = $2`,
-        [stakeGNF, userId],
+        [-stakeGNF + jackpotPrizeGNF, userId],
       );
 
       const transactionId = newId('tx');
@@ -6159,9 +7046,9 @@ class PostgresStore {
         `insert into aviator_bets
            (id, round_id, user_id, stake_gnf, auto_cashout_cents, status,
             payout_gnf, net_gnf, balance_after_gnf, transaction_id,
-            idempotency_key)
+            idempotency_key, jackpot)
          values ($1, $2, $3, $4::bigint, $5, 'pending',
-                 0, $6::bigint, $7::bigint, $8, $9)
+                 0, $6::bigint, $7::bigint, $8, $9, $10::jsonb)
          returning *`,
         [
           id,
@@ -6173,12 +7060,15 @@ class PostgresStore {
           balanceAfterGNF,
           transactionId,
           key,
+          jp.jackpot ? JSON.stringify(jp.jackpot) : null,
         ],
       );
 
       return {
         bet: this._mapAviatorBet(inserted.rows[0]),
         transaction: this._mapTransaction(insertedTransaction.rows[0]),
+        jackpot: jp.jackpot,
+        jackpotTransaction: jp.transaction,
         balanceGNF: balanceAfterGNF,
         duplicated: false,
       };
@@ -6314,6 +7204,1057 @@ class PostgresStore {
         refunded += 1;
       }
       return refunded;
+    });
+  }
+
+  // --- Jackpot progressif -------------------------------------------------
+
+  _jackpotShouldWin(info) {
+    if (typeof this.jackpotRoll === 'function') {
+      return Boolean(this.jackpotRoll(info));
+    }
+    const denominator = jackpot.winChanceOneIn();
+    if (denominator < 1) return false;
+    return jackpot.rollWin({ denominator });
+  }
+
+  async _lockJackpotState(client) {
+    let result = await client.query(
+      "select pool_gnf, seed_gnf from jackpot_state where id = 'default' for update",
+    );
+    if (!result.rowCount) {
+      await client.query(
+        `insert into jackpot_state (id, pool_gnf, seed_gnf)
+         values ('default', $1::bigint, $1::bigint)
+         on conflict (id) do nothing`,
+        [jackpot.SEED_GNF],
+      );
+      result = await client.query(
+        "select pool_gnf, seed_gnf from jackpot_state where id = 'default' for update",
+      );
+    }
+    const row = result.rows[0];
+    return {
+      poolGNF: Number(row.pool_gnf),
+      seedGNF: Number(row.seed_gnf),
+    };
+  }
+
+  async _applyJackpotTx(client, { userId, stakeGNF, game, key, enabled }) {
+    if (!enabled) return { jackpot: null, transaction: null };
+    const state = await this._lockJackpotState(client);
+    const contributionGNF = jackpot.contributionFor(stakeGNF);
+    const poolWithContribution = state.poolGNF + contributionGNF;
+    const won = this._jackpotShouldWin({
+      userId,
+      game,
+      stakeGNF,
+      key,
+      poolGNF: poolWithContribution,
+    });
+    if (!won) {
+      await client.query(
+        "update jackpot_state set pool_gnf = $1::bigint, updated_at = now() where id = 'default'",
+        [poolWithContribution],
+      );
+      return {
+        jackpot: {
+          contributionGNF,
+          won: false,
+          prizeGNF: 0,
+          poolGNF: poolWithContribution,
+        },
+        transaction: null,
+      };
+    }
+    const prizeGNF = poolWithContribution;
+    const poolAfter = state.seedGNF;
+    const transactionId = newId('tx');
+    const inserted = await client.query(
+      `insert into transactions
+         (id, user_id, kind, amount_gnf, status, reference, idempotency_key, settled_at)
+       values ($1, $2, 'jackpot', $3::bigint, 'completed', $4, $5, now())
+       returning *`,
+      [transactionId, userId, prizeGNF, game, `jackpot:${key}`],
+    );
+    await client.query(
+      `insert into jackpot_wins
+         (id, user_id, bet_key, game, stake_gnf, prize_gnf, transaction_id)
+       values ($1, $2, $3, $4, $5::bigint, $6::bigint, $7)`,
+      [newId('jwin'), userId, key, game, stakeGNF, prizeGNF, transactionId],
+    );
+    await client.query(
+      "update jackpot_state set pool_gnf = $1::bigint, updated_at = now() where id = 'default'",
+      [poolAfter],
+    );
+    return {
+      jackpot: {
+        contributionGNF,
+        won: true,
+        prizeGNF,
+        poolGNF: poolAfter,
+      },
+      transaction: this._mapTransaction(inserted.rows[0]),
+    };
+  }
+
+  async _findJackpotTransaction(client, userId, key) {
+    const result = await client.query(
+      "select * from transactions where user_id = $1 and kind = 'jackpot' and idempotency_key = $2",
+      [userId, `jackpot:${key}`],
+    );
+    return result.rowCount ? this._mapTransaction(result.rows[0]) : null;
+  }
+
+  async findJackpotTransaction(userId, betKey) {
+    const raw = typeof betKey === 'string' ? betKey.trim() : '';
+    if (!raw) return null;
+    return this._findJackpotTransaction(this.pool, userId, raw);
+  }
+
+  async getJackpotState() {
+    let result = await this.pool.query(
+      "select pool_gnf, seed_gnf, updated_at from jackpot_state where id = 'default'",
+    );
+    if (!result.rowCount) {
+      await this.pool.query(
+        `insert into jackpot_state (id, pool_gnf, seed_gnf)
+         values ('default', $1::bigint, $1::bigint)
+         on conflict (id) do nothing`,
+        [jackpot.SEED_GNF],
+      );
+      result = await this.pool.query(
+        "select pool_gnf, seed_gnf, updated_at from jackpot_state where id = 'default'",
+      );
+    }
+    const row = result.rows[0];
+    return {
+      poolGNF: Number(row.pool_gnf),
+      seedGNF: Number(row.seed_gnf),
+      updatedAt: row.updated_at ?? null,
+    };
+  }
+
+  async listJackpotWins(limit = 10) {
+    const result = await this.pool.query(
+      `select w.*, u.display_name
+         from jackpot_wins w
+         join users u on u.id = w.user_id
+        order by w.created_at desc, w.id desc
+        limit $1`,
+      [clampLimit(limit, 10, 50)],
+    );
+    return result.rows.map((row) => ({
+      id: row.id,
+      userId: row.user_id,
+      name: publicWinnerName(row.display_name),
+      game: row.game,
+      gameLabel: publicCasinoLabel(row.game),
+      prizeGNF: Number(row.prize_gnf),
+      transactionId: row.transaction_id ?? null,
+      createdAt: row.created_at,
+    }));
+  }
+
+  // --- Ligue virtuelle WinnerLife ----------------------------------------
+
+  _mapVirtualMatch(row) {
+    let events = row.events ?? [];
+    if (typeof events === 'string') {
+      try {
+        events = JSON.parse(events);
+      } catch (_) {
+        events = [];
+      }
+    }
+    return {
+      id: row.id,
+      roundId: row.round_id,
+      position: Number(row.position),
+      homeTeam: row.home_team,
+      awayTeam: row.away_team,
+      homeOddsMilli: Number(row.home_odds_milli),
+      drawOddsMilli: Number(row.draw_odds_milli),
+      awayOddsMilli: Number(row.away_odds_milli),
+      status: row.status,
+      homeGoals: Number(row.home_goals ?? 0),
+      awayGoals: Number(row.away_goals ?? 0),
+      events: Array.isArray(events)
+        ? events.map((event) => ({
+            minute: Number(event.minute),
+            side: event.side,
+          }))
+        : [],
+    };
+  }
+
+  _mapVirtualRound(row, matches) {
+    return {
+      id: row.id,
+      number: Number(row.round_number),
+      status: row.status,
+      createdAt: row.created_at,
+      startsAt: row.starts_at,
+      endsAt: row.ends_at,
+      settledAt: row.settled_at ?? null,
+      matches: matches ?? [],
+    };
+  }
+
+  _mapVirtualBet(row) {
+    let jackpot = row.jackpot ?? null;
+    if (typeof jackpot === 'string') {
+      try {
+        jackpot = JSON.parse(jackpot);
+      } catch (_) {
+        jackpot = null;
+      }
+    }
+    return {
+      id: row.id,
+      roundId: row.round_id,
+      matchId: row.match_id,
+      userId: row.user_id,
+      selection: row.selection,
+      oddsMilli: Number(row.odds_milli),
+      stakeGNF: Number(row.stake_gnf),
+      status: row.status,
+      payoutGNF: Number(row.payout_gnf),
+      netGNF: Number(row.net_gnf),
+      balanceAfterGNF: Number(row.balance_after_gnf),
+      transactionId: row.transaction_id ?? null,
+      payoutTransactionId: row.payout_transaction_id ?? null,
+      idempotencyKey: row.idempotency_key,
+      jackpot,
+      createdAt: row.created_at,
+      settledAt: row.settled_at ?? null,
+      roundNumber:
+        row.round_number == null ? null : Number(row.round_number),
+      homeTeam: row.home_team ?? null,
+      awayTeam: row.away_team ?? null,
+    };
+  }
+
+  async _loadVirtualMatches(client, roundId) {
+    const result = await client.query(
+      'select * from virtual_matches where round_id = $1 order by position asc, id asc',
+      [roundId],
+    );
+    return result.rows.map((row) => this._mapVirtualMatch(row));
+  }
+
+  async createVirtualRound(round) {
+    if (!round || !round.id) throw new Error('Journée virtuelle invalide');
+    return withTransaction(this.pool, async (client) => {
+      const toDate = (value, fallback) => {
+        if (value instanceof Date) return value;
+        const parsed = value == null ? new Date(fallback) : new Date(value);
+        return parsed;
+      };
+      const inserted = await client.query(
+        `insert into virtual_rounds
+           (id, round_number, status, created_at, starts_at, ends_at)
+         values ($1, $2, 'open', $3, $4, $5)
+         on conflict (id) do nothing
+         returning *`,
+        [
+          round.id,
+          Number(round.number),
+          toDate(round.createdAt, Date.now()),
+          toDate(round.startsAt, Date.now()),
+          toDate(round.endsAt, Date.now()),
+        ],
+      );
+      if (inserted.rowCount) {
+        const matches = round.matches ?? [];
+        for (let index = 0; index < matches.length; index += 1) {
+          const match = matches[index];
+          await client.query(
+            `insert into virtual_matches
+               (id, round_id, position, home_team, away_team, home_odds_milli,
+                draw_odds_milli, away_odds_milli, status, home_goals,
+                away_goals, events)
+             values ($1, $2, $3, $4, $5, $6, $7, $8, 'scheduled', $9, $10, $11::jsonb)
+             on conflict (id) do nothing`,
+            [
+              match.id,
+              round.id,
+              Number.isInteger(match.position) ? match.position : index,
+              match.homeTeam,
+              match.awayTeam,
+              Number(match.homeOddsMilli),
+              Number(match.drawOddsMilli),
+              Number(match.awayOddsMilli),
+              Number(match.homeGoals ?? 0),
+              Number(match.awayGoals ?? 0),
+              JSON.stringify(match.events ?? []),
+            ],
+          );
+        }
+      }
+      const rowResult = await client.query(
+        'select * from virtual_rounds where id = $1',
+        [round.id],
+      );
+      const matchRows = await client.query(
+        'select * from virtual_matches where round_id = $1 order by position asc, id asc',
+        [round.id],
+      );
+      return this._mapVirtualRound(
+        rowResult.rows[0],
+        matchRows.rows.map((row) => this._mapVirtualMatch(row)),
+      );
+    });
+  }
+
+  async latestVirtualRound() {
+    const result = await this.pool.query(
+      'select * from virtual_rounds order by round_number desc limit 1',
+    );
+    if (!result.rowCount) return null;
+    const matches = await this._loadVirtualMatches(
+      this.pool,
+      result.rows[0].id,
+    );
+    return this._mapVirtualRound(result.rows[0], matches);
+  }
+
+  async listVirtualRounds({ limit = 30, finishedOnly = true } = {}) {
+    const result = await this.pool.query(
+      `select * from virtual_rounds
+        ${finishedOnly ? "where status = 'finished'" : ''}
+        order by round_number desc
+        limit $1`,
+      [clampLimit(limit, 30, 100)],
+    );
+    const rounds = [];
+    for (const row of result.rows) {
+      const matches = await this._loadVirtualMatches(this.pool, row.id);
+      rounds.push(this._mapVirtualRound(row, matches));
+    }
+    return rounds;
+  }
+
+  async findVirtualBetByKey(userId, idempotencyKey) {
+    const key =
+      typeof idempotencyKey === 'string' ? idempotencyKey.trim() : '';
+    if (!key) return null;
+    const result = await this.pool.query(
+      `select b.*, r.round_number, m.home_team, m.away_team
+         from virtual_bets b
+         join virtual_rounds r on r.id = b.round_id
+         join virtual_matches m on m.id = b.match_id
+        where b.user_id = $1 and b.idempotency_key = $2`,
+      [userId, key],
+    );
+    return result.rowCount ? this._mapVirtualBet(result.rows[0]) : null;
+  }
+
+  async listVirtualBetsByUser(userId, { limit = 20 } = {}) {
+    const result = await this.pool.query(
+      `select b.*, r.round_number, m.home_team, m.away_team
+         from virtual_bets b
+         join virtual_rounds r on r.id = b.round_id
+         join virtual_matches m on m.id = b.match_id
+        where b.user_id = $1
+        order by b.created_at desc, b.id desc
+        limit $2`,
+      [userId, clampLimit(limit, 20, 100)],
+    );
+    return result.rows.map((row) => this._mapVirtualBet(row));
+  }
+
+  async placeVirtualBet({
+    userId,
+    roundId,
+    matchId,
+    selection,
+    amountGNF,
+    idempotencyKey,
+    nowMs = Date.now(),
+    jackpotEnabled = false,
+  }) {
+    const key = normalizeIdempotencyKey(idempotencyKey);
+    const stakeGNF = Number(amountGNF);
+    if (
+      !Number.isInteger(stakeGNF) ||
+      stakeGNF < virtualLeague.MIN_STAKE_GNF ||
+      stakeGNF > virtualLeague.MAX_STAKE_GNF
+    ) {
+      throw new ApiError('invalid_bet', 'Mise invalide : 100 à 500 000 GNF');
+    }
+    const side = String(selection ?? '').trim();
+    if (!virtualLeague.SELECTIONS.includes(side)) {
+      throw new ApiError('invalid_selection', 'Sélection invalide');
+    }
+    const at = Number(nowMs);
+    if (!Number.isFinite(at)) {
+      throw new ApiError('betting_closed', 'Les paris sont fermés', 409);
+    }
+
+    return withTransaction(this.pool, async (client) => {
+      const existing = await client.query(
+        `select b.*, r.round_number, m.home_team, m.away_team
+           from virtual_bets b
+           join virtual_rounds r on r.id = b.round_id
+           join virtual_matches m on m.id = b.match_id
+          where b.user_id = $1 and b.idempotency_key = $2`,
+        [userId, key],
+      );
+      if (existing.rowCount) {
+        const bet = this._mapVirtualBet(existing.rows[0]);
+        const transaction = await client.query(
+          'select * from transactions where id = $1',
+          [bet.transactionId],
+        );
+        const jackpotTransaction = await this._findJackpotTransaction(
+          client,
+          userId,
+          key,
+        );
+        return {
+          bet,
+          transaction: transaction.rowCount
+            ? this._mapTransaction(transaction.rows[0])
+            : null,
+          jackpot: bet.jackpot ?? null,
+          jackpotTransaction,
+          balanceGNF: bet.balanceAfterGNF,
+          duplicated: true,
+        };
+      }
+
+      const roundResult = await client.query(
+        'select * from virtual_rounds where id = $1',
+        [String(roundId ?? '')],
+      );
+      if (!roundResult.rowCount) {
+        throw new ApiError('round_not_found', 'Journée introuvable', 404);
+      }
+      const roundRow = roundResult.rows[0];
+      const startsAtMs = new Date(roundRow.starts_at).getTime();
+      if (roundRow.status !== 'open' || !(at < startsAtMs)) {
+        throw new ApiError(
+          'betting_closed',
+          'Les paris sont fermés pour cette journée',
+          409,
+        );
+      }
+      const matchResult = await client.query(
+        'select * from virtual_matches where id = $1 and round_id = $2',
+        [String(matchId ?? ''), roundRow.id],
+      );
+      if (!matchResult.rowCount) {
+        throw new ApiError('match_not_found', 'Match introuvable', 404);
+      }
+      const matchRow = matchResult.rows[0];
+      const oddsMilli =
+        side === 'home'
+          ? Number(matchRow.home_odds_milli)
+          : side === 'draw'
+            ? Number(matchRow.draw_odds_milli)
+            : Number(matchRow.away_odds_milli);
+      if (!Number.isInteger(oddsMilli) || oddsMilli < 100) {
+        throw new Error('Cote virtuelle invalide');
+      }
+
+      const balance = await this._lockWallet(client, userId);
+      if (balance < stakeGNF) {
+        throw new ApiError('insufficient_funds', 'Solde insuffisant');
+      }
+      const jp = await this._applyJackpotTx(client, {
+        userId,
+        stakeGNF,
+        game: 'virtual',
+        key,
+        enabled: jackpotEnabled,
+      });
+      const jackpotPrizeGNF = jp.jackpot?.prizeGNF ?? 0;
+      const balanceAfterGNF = balance - stakeGNF + jackpotPrizeGNF;
+      await client.query(
+        `update wallets
+            set balance_gnf = balance_gnf + $1::bigint, updated_at = now()
+          where user_id = $2`,
+        [-stakeGNF + jackpotPrizeGNF, userId],
+      );
+
+      const transactionId = newId('tx');
+      const insertedTransaction = await client.query(
+        `insert into transactions
+           (id, user_id, kind, amount_gnf, status, reference, idempotency_key, settled_at)
+         values ($1, $2, 'casino_bet', $3::bigint, 'completed', 'virtual', $4, now())
+         returning *`,
+        [transactionId, userId, -stakeGNF, key],
+      );
+
+      const inserted = await client.query(
+        `insert into virtual_bets
+           (id, round_id, match_id, user_id, selection, odds_milli, stake_gnf,
+            status, payout_gnf, net_gnf, balance_after_gnf, transaction_id,
+            idempotency_key, jackpot)
+         values ($1, $2, $3, $4, $5, $6, $7::bigint, 'pending', 0, $8::bigint,
+                 $9::bigint, $10, $11, $12::jsonb)
+         returning *`,
+        [
+          newId('vbet'),
+          roundRow.id,
+          matchRow.id,
+          userId,
+          side,
+          oddsMilli,
+          stakeGNF,
+          -stakeGNF,
+          balanceAfterGNF,
+          transactionId,
+          key,
+          jp.jackpot ? JSON.stringify(jp.jackpot) : null,
+        ],
+      );
+      const bet = this._mapVirtualBet(inserted.rows[0]);
+      bet.roundNumber = Number(roundRow.round_number);
+      bet.homeTeam = matchRow.home_team;
+      bet.awayTeam = matchRow.away_team;
+      return {
+        bet,
+        transaction: this._mapTransaction(insertedTransaction.rows[0]),
+        jackpot: jp.jackpot,
+        jackpotTransaction: jp.transaction,
+        balanceGNF: balanceAfterGNF,
+        duplicated: false,
+      };
+    });
+  }
+
+  async settleVirtualRound({ roundId, settledAt = Date.now() }) {
+    return withTransaction(this.pool, async (client) => {
+      const found = await client.query(
+        'select * from virtual_rounds where id = $1 for update',
+        [String(roundId ?? '')],
+      );
+      if (!found.rowCount) {
+        throw new ApiError('round_not_found', 'Journée introuvable', 404);
+      }
+      const matches = await this._loadVirtualMatches(client, found.rows[0].id);
+      const round = this._mapVirtualRound(found.rows[0], matches);
+      if (round.status === 'finished') {
+        return {
+          round,
+          settled: 0,
+          won: 0,
+          lost: 0,
+          paidGNF: 0,
+          duplicated: true,
+        };
+      }
+      const now =
+        settledAt instanceof Date ? settledAt : new Date(settledAt ?? Date.now());
+      const outcomes = new Map(
+        matches.map((match) => [match.id, virtualLeague.outcomeOf(match)]),
+      );
+      const pending = await client.query(
+        `select * from virtual_bets
+          where round_id = $1 and status = 'pending'
+          order by created_at asc, id asc`,
+        [round.id],
+      );
+      let wonCount = 0;
+      let lostCount = 0;
+      let paidGNF = 0;
+      for (const row of pending.rows) {
+        const bet = this._mapVirtualBet(row);
+        if (outcomes.get(bet.matchId) === bet.selection) {
+          const payoutGNF = Math.floor((bet.stakeGNF * bet.oddsMilli) / 1000);
+          const balance = await this._lockWallet(client, bet.userId);
+          const newBalance = balance + payoutGNF;
+          await client.query(
+            `update wallets
+                set balance_gnf = balance_gnf + $1::bigint, updated_at = now()
+              where user_id = $2`,
+            [payoutGNF, bet.userId],
+          );
+          const payoutTransactionId = newId('tx');
+          await client.query(
+            `insert into transactions
+               (id, user_id, kind, amount_gnf, status, reference, idempotency_key, settled_at)
+             values ($1, $2, 'casino_bet', $3::bigint, 'completed', 'virtual', $4, $5)`,
+            [
+              payoutTransactionId,
+              bet.userId,
+              payoutGNF,
+              `virtual-payout:${bet.id}`,
+              now,
+            ],
+          );
+          await client.query(
+            `update virtual_bets
+                set status = 'won',
+                    payout_gnf = $2::bigint,
+                    net_gnf = $2::bigint - stake_gnf,
+                    balance_after_gnf = $3::bigint,
+                    payout_transaction_id = $4,
+                    settled_at = $5
+              where id = $1`,
+            [bet.id, payoutGNF, newBalance, payoutTransactionId, now],
+          );
+          wonCount += 1;
+          paidGNF += payoutGNF;
+        } else {
+          await client.query(
+            "update virtual_bets set status = 'lost', settled_at = $2 where id = $1",
+            [bet.id, now],
+          );
+          lostCount += 1;
+        }
+      }
+      await client.query(
+        "update virtual_matches set status = 'finished' where round_id = $1",
+        [round.id],
+      );
+      await client.query(
+        "update virtual_rounds set status = 'finished', settled_at = $2 where id = $1",
+        [round.id, now],
+      );
+      const updatedRound = await client.query(
+        'select * from virtual_rounds where id = $1',
+        [round.id],
+      );
+      const updatedMatches = await this._loadVirtualMatches(client, round.id);
+      return {
+        round: this._mapVirtualRound(updatedRound.rows[0], updatedMatches),
+        settled: wonCount + lostCount,
+        won: wonCount,
+        lost: lostCount,
+        paidGNF,
+        duplicated: false,
+      };
+    });
+  }
+
+  // --- Loto / Tombola biquotidien ----------------------------------------
+
+  _mapLotoDraw(row) {
+    let numbers = row.numbers ?? null;
+    if (typeof numbers === 'string') {
+      try {
+        numbers = JSON.parse(numbers);
+      } catch (_) {
+        numbers = null;
+      }
+    }
+    let tiers = row.tiers ?? null;
+    if (typeof tiers === 'string') {
+      try {
+        tiers = JSON.parse(tiers);
+      } catch (_) {
+        tiers = null;
+      }
+    }
+    return {
+      id: row.id,
+      scheduledAt: row.scheduled_at,
+      status: row.status,
+      seed: row.seed,
+      seedHash: row.seed_hash,
+      numbers: Array.isArray(numbers) ? numbers.map(Number) : null,
+      carryInGNF: Number(row.carry_in_gnf),
+      salesGNF: Number(row.sales_gnf),
+      prizePoolGNF: Number(row.prize_pool_gnf),
+      paidGNF: Number(row.paid_gnf),
+      carryOutGNF: Number(row.carry_out_gnf),
+      tiers: Array.isArray(tiers) ? tiers : null,
+      drawnAt: row.drawn_at ?? null,
+      createdAt: row.created_at,
+    };
+  }
+
+  _mapLotoTicket(row) {
+    let numbers = row.numbers ?? [];
+    if (typeof numbers === 'string') {
+      try {
+        numbers = JSON.parse(numbers);
+      } catch (_) {
+        numbers = [];
+      }
+    }
+    return {
+      id: row.id,
+      drawId: row.draw_id,
+      userId: row.user_id,
+      numbers: Array.isArray(numbers) ? numbers.map(Number) : [],
+      stakeGNF: Number(row.stake_gnf),
+      status: row.status,
+      matches: Number(row.matches ?? 0),
+      prizeGNF: Number(row.prize_gnf),
+      transactionId: row.transaction_id ?? null,
+      payoutTransactionId: row.payout_transaction_id ?? null,
+      idempotencyKey: row.idempotency_key,
+      createdAt: row.created_at,
+      settledAt: row.settled_at ?? null,
+    };
+  }
+
+  async createLotoDraw({
+    id,
+    scheduledAt,
+    seed,
+    seedHash,
+    carryInGNF = null,
+  }) {
+    return withTransaction(this.pool, async (client) => {
+      let carryIn =
+        Number.isSafeInteger(carryInGNF) && carryInGNF >= 0
+          ? carryInGNF
+          : null;
+      if (carryIn == null) {
+        const previous = await client.query(
+          "select carry_out_gnf from loto_draws where status = 'drawn' order by scheduled_at desc limit 1",
+        );
+        carryIn = previous.rowCount
+          ? Number(previous.rows[0].carry_out_gnf)
+          : 0;
+      }
+      try {
+        const inserted = await client.query(
+          `insert into loto_draws
+             (id, scheduled_at, status, seed, seed_hash, carry_in_gnf)
+           values ($1, $2, 'open', $3, $4, $5::bigint)
+           returning *`,
+          [
+            id,
+            scheduledAt instanceof Date ? scheduledAt : new Date(scheduledAt),
+            seed,
+            seedHash,
+            carryIn,
+          ],
+        );
+        return this._mapLotoDraw(inserted.rows[0]);
+      } catch (error) {
+        if (error && error.code === '23505') {
+          throw new ApiError('duplicate_draw', 'Tirage déjà programmé', 409);
+        }
+        throw error;
+      }
+    });
+  }
+
+  async getLotoDraw(id) {
+    const result = await this.pool.query(
+      'select * from loto_draws where id = $1',
+      [String(id ?? '')],
+    );
+    return result.rowCount ? this._mapLotoDraw(result.rows[0]) : null;
+  }
+
+  async listDueLotoDraws(now = Date.now()) {
+    const at = now instanceof Date ? now : new Date(now);
+    const result = await this.pool.query(
+      `select * from loto_draws
+        where status = 'open' and scheduled_at <= $1
+        order by scheduled_at asc`,
+      [at],
+    );
+    return result.rows.map((row) => this._mapLotoDraw(row));
+  }
+
+  async getUpcomingLotoDraw(now = Date.now()) {
+    const at = now instanceof Date ? now : new Date(now);
+    const result = await this.pool.query(
+      `select * from loto_draws
+        where status = 'open' and scheduled_at > $1
+        order by scheduled_at asc
+        limit 1`,
+      [at],
+    );
+    return result.rowCount ? this._mapLotoDraw(result.rows[0]) : null;
+  }
+
+  async listDrawnLotoDraws(limit = 10) {
+    const result = await this.pool.query(
+      `select * from loto_draws
+        where status = 'drawn'
+        order by scheduled_at desc
+        limit $1`,
+      [clampLimit(limit, 10, 50)],
+    );
+    return result.rows.map((row) => this._mapLotoDraw(row));
+  }
+
+  async getLotoDrawSales(drawId) {
+    const result = await this.pool.query(
+      `select count(*) as tickets_count,
+              coalesce(sum(stake_gnf), 0) as sales_gnf
+         from loto_tickets
+        where draw_id = $1`,
+      [String(drawId ?? '')],
+    );
+    const row = result.rows[0] ?? {};
+    return {
+      ticketsCount: Number(row.tickets_count ?? 0),
+      salesGNF: Number(row.sales_gnf ?? 0),
+    };
+  }
+
+  async findLotoTicketByKey(userId, idempotencyKey) {
+    const key =
+      typeof idempotencyKey === 'string' ? idempotencyKey.trim() : '';
+    if (!key) return null;
+    const result = await this.pool.query(
+      'select * from loto_tickets where user_id = $1 and idempotency_key = $2',
+      [userId, key],
+    );
+    return result.rowCount ? this._mapLotoTicket(result.rows[0]) : null;
+  }
+
+  async placeLotoTicket({
+    userId,
+    numbers,
+    stakeGNF,
+    idempotencyKey,
+    nowMs = Date.now(),
+  }) {
+    const key = normalizeIdempotencyKey(idempotencyKey);
+    const at = nowMs instanceof Date ? nowMs.getTime() : Number(nowMs);
+    const nowDate = new Date(Number.isFinite(at) ? at : Date.now());
+
+    return withTransaction(this.pool, async (client) => {
+      const existing = await client.query(
+        'select * from loto_tickets where user_id = $1 and idempotency_key = $2',
+        [userId, key],
+      );
+      if (existing.rowCount) {
+        const ticket = this._mapLotoTicket(existing.rows[0]);
+        const transaction = await client.query(
+          'select * from transactions where id = $1',
+          [ticket.transactionId],
+        );
+        const drawResult = await client.query(
+          'select * from loto_draws where id = $1',
+          [ticket.drawId],
+        );
+        const walletResult = await client.query(
+          'select balance_gnf from wallets where user_id = $1',
+          [userId],
+        );
+        return {
+          ticket,
+          draw: drawResult.rowCount
+            ? this._mapLotoDraw(drawResult.rows[0])
+            : null,
+          transaction: transaction.rowCount
+            ? this._mapTransaction(transaction.rows[0])
+            : null,
+          balanceGNF: walletResult.rowCount
+            ? Number(walletResult.rows[0].balance_gnf)
+            : 0,
+          duplicated: true,
+        };
+      }
+
+      const picked = loto.normalizeTicketNumbers(numbers);
+      const stake = loto.normalizeTicketStake(stakeGNF);
+      const upcomingResult = await client.query(
+        `select * from loto_draws
+          where status = 'open' and scheduled_at > $1
+          order by scheduled_at asc
+          for update`,
+        [nowDate],
+      );
+      if (!upcomingResult.rowCount) {
+        throw new ApiError(
+          'loto_unavailable',
+          'Aucun tirage ouvert pour le moment',
+          409,
+        );
+      }
+      const draw = this._mapLotoDraw(upcomingResult.rows[0]);
+      const balance = await this._lockWallet(client, userId);
+      if (balance < stake) {
+        throw new ApiError('insufficient_funds', 'Solde insuffisant');
+      }
+      const balanceAfterGNF = balance - stake;
+      await client.query(
+        `update wallets
+            set balance_gnf = balance_gnf - $1::bigint, updated_at = now()
+          where user_id = $2`,
+        [stake, userId],
+      );
+
+      const transactionId = newId('tx');
+      const insertedTransaction = await client.query(
+        `insert into transactions
+           (id, user_id, kind, amount_gnf, status, reference, idempotency_key, settled_at)
+         values ($1, $2, 'casino_bet', $3::bigint, 'completed', 'loto', $4, now())
+         returning *`,
+        [transactionId, userId, -stake, key],
+      );
+
+      const insertedTicket = await client.query(
+        `insert into loto_tickets
+           (id, draw_id, user_id, numbers, stake_gnf, status, matches, prize_gnf,
+            transaction_id, idempotency_key)
+         values ($1, $2, $3, $4::jsonb, $5::bigint, 'pending', 0, 0, $6, $7)
+         returning *`,
+        [
+          newId('loto_ticket'),
+          draw.id,
+          userId,
+          JSON.stringify(picked),
+          stake,
+          transactionId,
+          key,
+        ],
+      );
+      return {
+        ticket: this._mapLotoTicket(insertedTicket.rows[0]),
+        draw,
+        transaction: this._mapTransaction(insertedTransaction.rows[0]),
+        balanceGNF: balanceAfterGNF,
+        duplicated: false,
+      };
+    });
+  }
+
+  async listLotoTicketsByUser(userId, { limit = 30 } = {}) {
+    const result = await this.pool.query(
+      `select * from loto_tickets
+        where user_id = $1
+        order by created_at desc, id desc
+        limit $2`,
+      [userId, clampLimit(limit, 30, 100)],
+    );
+    return result.rows.map((row) => this._mapLotoTicket(row));
+  }
+
+  async settleLotoDraw({ drawId, numbers, drawnAt = Date.now() }) {
+    const drawNumbers = loto.normalizeTicketNumbers(numbers);
+    return withTransaction(this.pool, async (client) => {
+      const found = await client.query(
+        'select * from loto_draws where id = $1 for update',
+        [String(drawId ?? '')],
+      );
+      if (!found.rowCount) {
+        throw new ApiError('draw_not_found', 'Tirage introuvable', 404);
+      }
+      const draw = this._mapLotoDraw(found.rows[0]);
+      if (draw.status === 'drawn') {
+        return {
+          draw,
+          tickets: [],
+          salesGNF: draw.salesGNF,
+          prizePoolGNF: draw.prizePoolGNF,
+          paidGNF: draw.paidGNF,
+          carryOutGNF: draw.carryOutGNF,
+          tiers: draw.tiers ?? [],
+          duplicated: true,
+        };
+      }
+      const ticketRows = await client.query(
+        `select * from loto_tickets
+          where draw_id = $1
+          order by created_at asc, id asc`,
+        [draw.id],
+      );
+      const tickets = ticketRows.rows.map((row) => this._mapLotoTicket(row));
+      const settlement = loto.computeLotoSettlement({
+        tickets: tickets.map((ticket) => ({
+          id: ticket.id,
+          numbers: ticket.numbers,
+          stakeGNF: ticket.stakeGNF,
+        })),
+        carryInGNF: draw.carryInGNF,
+        drawNumbers,
+      });
+      const settledById = new Map(
+        settlement.tickets.map((entry) => [entry.id, entry]),
+      );
+      const now =
+        drawnAt instanceof Date ? drawnAt : new Date(drawnAt ?? Date.now());
+      const settledTickets = [];
+      for (const ticket of tickets) {
+        const outcome = settledById.get(ticket.id);
+        const prizeGNF = outcome?.prizeGNF ?? 0;
+        const matches = outcome?.matches ?? 0;
+        if (prizeGNF > 0) {
+          const balance = await this._lockWallet(client, ticket.userId);
+          const newBalance = balance + prizeGNF;
+          await client.query(
+            `update wallets
+                set balance_gnf = balance_gnf + $1::bigint, updated_at = now()
+              where user_id = $2`,
+            [prizeGNF, ticket.userId],
+          );
+          const payoutTransactionId = newId('tx');
+          await client.query(
+            `insert into transactions
+               (id, user_id, kind, amount_gnf, status, reference, idempotency_key, settled_at)
+             values ($1, $2, 'casino_bet', $3::bigint, 'completed', 'loto', $4, $5)`,
+            [
+              payoutTransactionId,
+              ticket.userId,
+              prizeGNF,
+              `loto-payout:${ticket.id}`,
+              now,
+            ],
+          );
+          const updated = await client.query(
+            `update loto_tickets
+                set status = 'won',
+                    matches = $2,
+                    prize_gnf = $3::bigint,
+                    payout_transaction_id = $4,
+                    settled_at = $5
+              where id = $1
+              returning *`,
+            [ticket.id, matches, prizeGNF, payoutTransactionId, now],
+          );
+          settledTickets.push(this._mapLotoTicket(updated.rows[0]));
+        } else {
+          const updated = await client.query(
+            `update loto_tickets
+                set status = 'lost',
+                    matches = $2,
+                    prize_gnf = 0,
+                    settled_at = $3
+              where id = $1
+              returning *`,
+            [ticket.id, matches, now],
+          );
+          settledTickets.push(this._mapLotoTicket(updated.rows[0]));
+        }
+      }
+      const updatedDraw = await client.query(
+        `update loto_draws
+            set status = 'drawn',
+                numbers = $2::jsonb,
+                drawn_at = $3,
+                sales_gnf = $4::bigint,
+                prize_pool_gnf = $5::bigint,
+                paid_gnf = $6::bigint,
+                carry_out_gnf = $7::bigint,
+                tiers = $8::jsonb
+          where id = $1
+          returning *`,
+        [
+          draw.id,
+          JSON.stringify(drawNumbers),
+          now,
+          settlement.salesGNF,
+          settlement.prizePoolGNF,
+          settlement.paidGNF,
+          settlement.carryOutGNF,
+          JSON.stringify(settlement.tiers),
+        ],
+      );
+      return {
+        draw: this._mapLotoDraw(updatedDraw.rows[0]),
+        tickets: settledTickets,
+        salesGNF: settlement.salesGNF,
+        prizePoolGNF: settlement.prizePoolGNF,
+        paidGNF: settlement.paidGNF,
+        carryOutGNF: settlement.carryOutGNF,
+        tiers: settlement.tiers,
+        duplicated: false,
+      };
     });
   }
 
@@ -9758,6 +11699,7 @@ async function createStore({
   seed = true,
   migrateSchema = true,
   requireKyc = false,
+  jackpotRoll = null,
 } = {}) {
   let actualPool = pool;
   if (!actualPool && databaseUrl) {
@@ -9770,9 +11712,15 @@ async function createStore({
   }
   if (actualPool) {
     if (migrateSchema) await migrate(actualPool);
-    return { store: new PostgresStore(actualPool, { requireKyc }), kind: 'postgres' };
+    return {
+      store: new PostgresStore(actualPool, { requireKyc, jackpotRoll }),
+      kind: 'postgres',
+    };
   }
-  return { store: new MemoryStore({ seed, requireKyc }), kind: 'memory' };
+  return {
+    store: new MemoryStore({ seed, requireKyc, jackpotRoll }),
+    kind: 'memory',
+  };
 }
 
 module.exports = {

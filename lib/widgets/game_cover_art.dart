@@ -28,6 +28,9 @@ class GameCoverArt extends StatelessWidget {
       'plinko' => const _PlinkoCoverPainter(),
       'wheel' => const _WheelCoverPainter(),
       'penalty' => const _PenaltyCoverPainter(),
+      'virtual' => const _VirtualCoverPainter(),
+      'loto' => const _LotoCoverPainter(),
+      'jackpot' => const _JackpotCoverPainter(),
       _ => null,
     };
 
@@ -774,4 +777,364 @@ class _PenaltyCoverPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _PenaltyCoverPainter oldDelegate) => false;
+}
+
+/// Ligue virtuelle : terrain vu de haut, rond central et tableau lumineux.
+class _VirtualCoverPainter extends CustomPainter {
+  const _VirtualCoverPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final rect = Offset.zero & size;
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color(0xFF07212B), Color(0xFF0E5E68), Color(0xFF05161E)],
+        ).createShader(rect),
+    );
+    // Projecteurs latéraux.
+    for (final x in [0.12, 0.88]) {
+      final glow = Offset(w * x, h * 0.08);
+      canvas.drawCircle(
+        glow,
+        h * 0.55,
+        Paint()
+          ..shader = RadialGradient(
+            colors: [
+              const Color(0xFF4DE8E0).withValues(alpha: 0.26),
+              const Color(0x004DE8E0),
+            ],
+          ).createShader(Rect.fromCircle(center: glow, radius: h * 0.55)),
+      );
+    }
+    // Bandes alternées du gazon.
+    final pitch = Rect.fromLTRB(w * 0.10, h * 0.18, w * 0.90, h * 0.86);
+    for (var i = 0; i < 6; i += 1) {
+      final band = Rect.fromLTWH(
+        pitch.left + pitch.width * i / 6,
+        pitch.top,
+        pitch.width / 6,
+        pitch.height,
+      );
+      canvas.drawRect(
+        band,
+        Paint()
+          ..color = i.isEven
+              ? const Color(0xFF1B8A7A).withValues(alpha: 0.75)
+              : const Color(0xFF14695E).withValues(alpha: 0.75),
+      );
+    }
+    final line = Paint()
+      ..color = Colors.white.withValues(alpha: 0.62)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.6;
+    canvas.drawRect(pitch, line);
+    canvas.drawLine(
+      Offset(pitch.center.dx, pitch.top),
+      Offset(pitch.center.dx, pitch.bottom),
+      line,
+    );
+    canvas.drawCircle(pitch.center, pitch.height * 0.16, line);
+    canvas.drawCircle(
+      pitch.center,
+      2.6,
+      Paint()..color = Colors.white.withValues(alpha: 0.8),
+    );
+    // Surfaces de réparation.
+    final boxW = pitch.width * 0.14;
+    final boxH = pitch.height * 0.44;
+    canvas.drawRect(
+      Rect.fromLTWH(
+        pitch.left,
+        pitch.center.dy - boxH / 2,
+        boxW,
+        boxH,
+      ),
+      line,
+    );
+    canvas.drawRect(
+      Rect.fromLTWH(
+        pitch.right - boxW,
+        pitch.center.dy - boxH / 2,
+        boxW,
+        boxH,
+      ),
+      line,
+    );
+    // Tableau de score suspendu.
+    final board = RRect.fromRectAndRadius(
+      Rect.fromCenter(center: Offset(w * 0.5, h * 0.10), width: w * 0.34, height: h * 0.11),
+      const Radius.circular(6),
+    );
+    canvas.drawRRect(board, Paint()..color = const Color(0xFF0A0F14));
+    canvas.drawRRect(
+      board,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.4
+        ..color = const Color(0xFF4DE8E0).withValues(alpha: 0.8),
+    );
+    final dot = Paint()..color = const Color(0xFF4DE8E0);
+    for (var i = 0; i < 4; i += 1) {
+      canvas.drawRect(
+        Rect.fromLTWH(
+          w * 0.5 - w * 0.13 + i * w * 0.07,
+          h * 0.10 - h * 0.018,
+          w * 0.045,
+          h * 0.036,
+        ),
+        dot,
+      );
+    }
+    // Ballon lumineux sur le rond central.
+    final ball = pitch.center + Offset(pitch.width * 0.10, -pitch.height * 0.06);
+    canvas.drawCircle(
+      ball,
+      16,
+      Paint()..color = const Color(0xFF7CF5EC).withValues(alpha: 0.22),
+    );
+    canvas.drawCircle(ball, 7, Paint()..color = Colors.white);
+    canvas.drawCircle(
+      ball,
+      7,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.2
+        ..color = const Color(0xFF0E5E68),
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _VirtualCoverPainter oldDelegate) => false;
+}
+
+/// Loto / Tombola : boules numérotées et ticket à gratter.
+class _LotoCoverPainter extends CustomPainter {
+  const _LotoCoverPainter();
+
+  static const List<(String, Color)> _balls = [
+    ('7', Color(0xFFFFD166)),
+    ('12', Color(0xFF4ADEA0)),
+    ('23', Color(0xFFFF8A65)),
+    ('31', Color(0xFF8C6BFF)),
+    ('36', Color(0xFF4FC3F7)),
+  ];
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final rect = Offset.zero & size;
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF2A1622), Color(0xFF6B2E3E), Color(0xFF1A0D16)],
+        ).createShader(rect),
+    );
+    // Halo doré.
+    final halo = Offset(w * 0.5, h * 0.36);
+    canvas.drawCircle(
+      halo,
+      h * 0.5,
+      Paint()
+        ..shader = const RadialGradient(
+          colors: [Color(0x33FFD166), Color(0x00FFD166)],
+        ).createShader(Rect.fromCircle(center: halo, radius: h * 0.5)),
+    );
+    // Ticket en bas.
+    final ticket = RRect.fromRectAndRadius(
+      Rect.fromLTRB(w * 0.10, h * 0.64, w * 0.90, h * 0.90),
+      const Radius.circular(10),
+    );
+    canvas.drawRRect(ticket, Paint()..color = const Color(0xFFF6EBD3));
+    canvas.drawRRect(
+      ticket,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.4
+        ..color = const Color(0xFFC9972E),
+    );
+    final notch = Paint()..color = const Color(0xFF3B1B29);
+    for (var i = 0; i < 7; i += 1) {
+      canvas.drawCircle(
+        Offset(w * 0.5, ticket.top + ticket.height * (i + 0.5) / 7),
+        ticket.height * 0.055,
+        notch,
+      );
+    }
+    final ink = Paint()..color = const Color(0xFF6B2E3E);
+    for (var i = 0; i < 5; i += 1) {
+      final x = ticket.left + ticket.width * (0.12 + i * 0.16);
+      final y = ticket.center.dy;
+      canvas.drawCircle(Offset(x, y), ticket.height * 0.15, ink);
+      canvas.drawLine(
+        Offset(x - 5, y),
+        Offset(x + 5, y),
+        Paint()
+          ..color = const Color(0xFFF6EBD3)
+          ..strokeWidth = 2.2
+          ..strokeCap = StrokeCap.round,
+      );
+    }
+    // Boules alignées au-dessus.
+    for (var i = 0; i < _balls.length; i += 1) {
+      final (label, color) = _balls[i];
+      final cx = w * (0.16 + i * 0.17);
+      final cy = h * (i.isEven ? 0.36 : 0.26);
+      final r = h * 0.115;
+      final center = Offset(cx, cy);
+      canvas.drawCircle(center, r, Paint()..color = color);
+      canvas.drawCircle(
+        center,
+        r,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.6
+          ..color = Colors.white.withValues(alpha: 0.55),
+      );
+      canvas.drawCircle(
+        center + Offset(-r * 0.32, -r * 0.34),
+        r * 0.24,
+        Paint()..color = Colors.white.withValues(alpha: 0.45),
+      );
+      final painter = TextPainter(
+        text: TextSpan(
+          text: label,
+          style: TextStyle(
+            color: const Color(0xFF1C1020).withValues(alpha: 0.85),
+            fontSize: r * 0.95,
+            fontWeight: FontWeight.w900,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      painter.paint(canvas, center - Offset(painter.width / 2, painter.height / 2));
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _LotoCoverPainter oldDelegate) => false;
+}
+
+/// Jackpot progressif : couronne et pièces sous une pluie d'étincelles.
+class _JackpotCoverPainter extends CustomPainter {
+  const _JackpotCoverPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final rect = Offset.zero & size;
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF2E2008), Color(0xFF7A5412), Color(0xFF1A1206)],
+        ).createShader(rect),
+    );
+    final center = Offset(w * 0.5, h * 0.48);
+    // Rayons tournants.
+    final ray = Paint()
+      ..color = const Color(0xFFFFD166).withValues(alpha: 0.10)
+      ..strokeWidth = w * 0.045
+      ..strokeCap = StrokeCap.round;
+    for (var i = 0; i < 12; i += 1) {
+      final angle = i * math.pi / 6;
+      final inner = Offset(
+        center.dx + math.cos(angle) * h * 0.30,
+        center.dy + math.sin(angle) * h * 0.30,
+      );
+      final outer = Offset(
+        center.dx + math.cos(angle) * h * 0.62,
+        center.dy + math.sin(angle) * h * 0.62,
+      );
+      canvas.drawLine(inner, outer, ray);
+    }
+    // Halo central.
+    canvas.drawCircle(
+      center,
+      h * 0.42,
+      Paint()
+        ..shader = const RadialGradient(
+          colors: [Color(0x66FFD166), Color(0x00FFD166)],
+        ).createShader(Rect.fromCircle(center: center, radius: h * 0.42)),
+    );
+    // Couronne.
+    final crown = Path()
+      ..moveTo(w * 0.30, h * 0.40)
+      ..lineTo(w * 0.26, h * 0.22)
+      ..lineTo(w * 0.39, h * 0.32)
+      ..lineTo(w * 0.50, h * 0.16)
+      ..lineTo(w * 0.61, h * 0.32)
+      ..lineTo(w * 0.74, h * 0.22)
+      ..lineTo(w * 0.70, h * 0.40)
+      ..close();
+    canvas.drawPath(
+      crown,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color(0xFFFFF1B8), Color(0xFFE9C46A), Color(0xFFC9972E)],
+        ).createShader(Rect.fromLTRB(w * 0.26, h * 0.16, w * 0.74, h * 0.40)),
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTRB(w * 0.29, h * 0.41, w * 0.71, h * 0.48),
+        const Radius.circular(5),
+      ),
+      Paint()..color = const Color(0xFFE9C46A),
+    );
+    for (final x in [0.30, 0.50, 0.70]) {
+      canvas.drawCircle(
+        Offset(w * x, h * (x == 0.50 ? 0.16 : 0.22)),
+        h * 0.028,
+        Paint()..color = const Color(0xFFFFF6D8),
+      );
+    }
+    // Pièces.
+    for (final (x, y, r) in const [
+      (0.18, 0.70, 0.075),
+      (0.34, 0.80, 0.09),
+      (0.54, 0.78, 0.08),
+      (0.74, 0.82, 0.07),
+      (0.86, 0.66, 0.085),
+    ]) {
+      final coin = Offset(w * x, h * y);
+      canvas.drawCircle(coin, h * r, Paint()..color = const Color(0xFFE9C46A));
+      canvas.drawCircle(
+        coin,
+        h * r * 0.72,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.4
+          ..color = const Color(0xFF8A6418),
+      );
+    }
+    // Étincelles.
+    final spark = Paint()..color = const Color(0xFFFFF3C4);
+    for (final (x, y, s) in const [
+      (0.16, 0.22, 3.0),
+      (0.84, 0.26, 2.6),
+      (0.12, 0.46, 2.2),
+      (0.90, 0.44, 2.4),
+      (0.64, 0.12, 2.2),
+    ]) {
+      final p = Offset(w * x, h * y);
+      canvas.drawCircle(p, s, spark);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _JackpotCoverPainter oldDelegate) => false;
 }

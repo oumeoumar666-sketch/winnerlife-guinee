@@ -192,6 +192,18 @@ class _HomeScreenState extends State<HomeScreen> {
     Navigator.pushNamed(context, AppRoutes.penalty);
   }
 
+  void _openVirtual() {
+    Navigator.pushNamed(context, AppRoutes.virtual);
+  }
+
+  void _openLoto() {
+    Navigator.pushNamed(context, AppRoutes.loto);
+  }
+
+  void _openJackpot() {
+    Navigator.pushNamed(context, AppRoutes.jackpot);
+  }
+
   void _openFootball() {
     Navigator.pushNamed(context, AppRoutes.football);
   }
@@ -215,6 +227,12 @@ class _HomeScreenState extends State<HomeScreen> {
         _openWheel();
       case 'penalty':
         _openPenalty();
+      case 'virtual':
+        _openVirtual();
+      case 'loto':
+        _openLoto();
+      case 'jackpot':
+        _openJackpot();
       case 'football':
         _openFootball();
     }

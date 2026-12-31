@@ -32,11 +32,19 @@ football et parties d'échecs arbitrées côté serveur.
 - **historique et classement** : parties archivées sans exposer l'état complet,
   statistiques personnelles et classement (3 points par victoire, 1 par nulle) ;
 - **casino** : roulette européenne, machine à sous à trois rouleaux, Aviator
-  (crash), Mines, Plinko, Roue de la fortune et Penalty Kick. Le tirage utilise
-  `crypto.randomInt` ou un HMAC scellé, les paiements sont calculés côté
-  serveur, chaque pari exige une clé d'idempotence et produit un unique
-  mouvement atomique `casino_bet`. Les manches Mines sont persistées côté
-  serveur (`startMinesRound`, `getActiveMinesRound`, `mutateCasinoBet`).
+  (crash), Mines, Plinko, Roue de la fortune, Penalty Kick, **Ligue virtuelle
+  WinnerLife**, **Loto / Tombola** biquotidien et **Jackpot progressif**. Le
+  tirage utilise `crypto.randomInt` ou un HMAC scellé, les paiements sont
+  calculés côté serveur, chaque pari exige une clé d'idempotence et produit un
+  unique mouvement atomique `casino_bet`. Les manches Mines sont persistées
+  côté serveur (`startMinesRound`, `getActiveMinesRound`, `mutateCasinoBet`).
+  La Ligue virtuelle (`src/virtual_league.js`) simule 8 équipes et 4 matchs
+  par journée de 180 s (120 s de paris + 60 s en direct) ; le Loto
+  (`src/loto.js`) publie l'empreinte SHA-256 d'une graine avant chaque tirage
+  (12:00 et 20:00 UTC) et règle en pari mutuel ; le Jackpot
+  (`src/jackpot.js`) prélève 4 % de chaque mise éligible, crédite la cagnotte
+  entière au gagnant dans la transaction du pari et trace chaque gain
+  (`jackpot_wins`, journal `jackpot`).
 - **Aviator autoritaire** : le point de crash est tiré à l'ouverture de la
   manche, son empreinte SHA-256 est publiée, puis la graine est révélée après le
   crash. Le joueur encaisse manuellement ou via une cible automatique ; un
@@ -54,19 +62,21 @@ football et parties d'échecs arbitrées côté serveur.
   administrateur ;
 - **pilotage de l'application joueur** : réglages globaux dans la table
   `app_settings` (ligne unique `default`) : maintenance avec message
-  personnalisé, annonce d'accueil et activation individuelle des dix jeux
+  personnalisé, annonce d'accueil et activation individuelle des treize jeux
   (`chess`, `roulette`, `slots`, `aviator`, `football`, `tournaments`, `mines`,
-  `plinko`, `wheel`, `penalty`). En
+  `plinko`, `wheel`, `penalty`, `virtual`, `loto`, `jackpot`). En
   maintenance, toutes les routes répondent `503 maintenance` sauf les routes
   publiques de configuration (`/api/auth/config`, `/api/settings/public`,
   `/api/stats/public`, `/api/payments/config`, `/api/football/config`,
-  `/api/casino/config`), la
+  `/api/casino/config`, `/api/casino/jackpot`, `/api/casino/loto/state`), la
   santé (`GET /api/health`) et l'administration (`/api/admin/...`). Un jeu
   désactivé refuse les prises de jeu concernées par `403 game_disabled`
   (roulette, slots, Aviator à la prise de pari uniquement, Mines à l'ouverture
   d'une nouvelle manche uniquement — révéler et encaisser une manche en cours
-  restent autorisés —, Plinko, Roue de la fortune, Penalty Kick, football,
-  tournois, échecs) ;
+  restent autorisés —, Plinko, Roue de la fortune, Penalty Kick, Ligue
+  virtuelle à la prise de pari, Loto à l'achat de ticket, Jackpot pour
+  l'alimentation et le tirage lors des mises éligibles — les gains déjà
+  acquis restent versés —, football, tournois, échecs) ;
 
 **Pas encore fait — à traiter avant d'encaisser de l'argent réel :**
 
@@ -503,6 +513,13 @@ Idempotence : en-tête `Idempotency-Key: <chaîne unique par action>`.
 | `POST` | `/api/casino/mines/start` | Ouvre une manche Mines : `{ amountGNF, mines? }` + `Idempotency-Key` ; tire les positions des mines côté serveur. |
 | `POST` | `/api/casino/mines/reveal` | Révèle une case : `{ roundId, cell }` + `Idempotency-Key` ; met à jour la manche (case sûre, mine perdue ou grille complétée). |
 | `POST` | `/api/casino/mines/cashout` | Encaisse une manche Mines en cours : `{ roundId }` ; crédite le gain courant. |
+| `GET` | `/api/casino/virtual/state` | Ligue WinnerLife : configuration, journée courante (cotes fixes, score et buts déjà survenus), classement sur 30 journées, paris du joueur et solde. |
+| `POST` | `/api/casino/virtual/bet` | Pari virtuel : `{ roundId, matchId, selection, amountGNF }` (`home`, `draw`, `away`) + `Idempotency-Key` ; refusé après le coup d'envoi. |
+| `GET` | `/api/casino/loto/state` | Loto public : configuration, prochain tirage (empreinte de la graine, cagnotte estimée) et derniers tirages (graine, numéros, tiers, vérifiables). |
+| `GET` | `/api/casino/loto/draws/:id/verify` | Vérifie un tirage effectué (409 `draw_not_drawn` sinon) : empreinte, graine et numéros recoupés. |
+| `GET` | `/api/casino/loto/tickets/mine` | Tickets Loto du joueur connecté avec leur tirage et le solde. |
+| `POST` | `/api/casino/loto/tickets` | Achète un ticket Loto : `{ numbers, amountGNF }` (5 numéros distincts de 1 à 36, 100 à 500 GNF) + `Idempotency-Key`. |
+| `GET` | `/api/casino/jackpot` | Jackpot public : cagnotte, dotation de départ, part des mises, chance, jeux éligibles et derniers gagnants (noms abrégés). |
 | `GET` | `/api/football/config` | Bornes de mise, marchés et sélections football, limites des combinés (`comboMinLegs`, `comboMaxLegs`, `maxComboOdds`). |
 | `GET` | `/api/football/matches` | Matchs publics (`status=upcoming\|open\|closed\|live\|settled\|cancelled\|all`, `limit`). `upcoming` regroupe `open` et `closed` ; `settled` ne renvoie que les matchs réglés depuis moins de 24 h (retirés automatiquement de « Terminés » au-delà). Chaque match expose `live`, `source`, `externalId`, `aiManaged`. |
 | `GET` | `/api/football/matches/:id` | Fiche d'un match (cotes, statut, score, issue). |
@@ -562,6 +579,43 @@ Moteurs dans `src/casino.js` (`publicConfig()` expose `mines`, `plinko`,
 
 Chaque pari est réglé dans un mouvement atomique `casino_bet` (débit et crédit
 compris) et renvoie `newBalanceGNF`, `transaction` et `duplicated`.
+
+### Casino : Ligue WinnerLife, Loto / Tombola, Jackpot progressif
+
+- **Ligue WinnerLife** (`src/virtual_league.js`) : 8 équipes, 4 matchs par
+  journée, cycle de 180 s (120 s de paris ouverts + 60 s live, réglable par
+  `VIRTUAL_BETTING_MS` / `VIRTUAL_LIVE_MS`). Les appariements (méthode du
+  cercle) et les cotes fixes en millièmes (forces d'équipe + avantage domicile,
+  marge d'environ 8 %, bornées 1,10 à 9,50) sont générés côté serveur. Le
+  scénario complet (buts et minutes) reste secret ; `serializeRound` ne révèle
+  que les événements dont la minute est écoulée. `POST /api/casino/virtual/bet`
+  exige un `Idempotency-Key`, refuse après le coup d'envoi (`betting_closed`)
+  et règle les paris au serveur en fin de journée. `GET /api/casino/virtual/state`
+  expose le classement calculé sur les 30 dernières journées terminées. Le
+  moteur démarre avec le serveur et se rattrape après redémarrage
+  (`createVirtualLeagueRunner`).
+- **Loto / Tombola** (`src/loto.js`) : deux tirages par jour à 12:00 et 20:00
+  UTC (Guinée UTC+0). Grille de 5 numéros distincts parmi 1..36, ticket de 100
+  à 500 GNF rattaché au prochain tirage. Avant chaque tirage, le serveur publie
+  l'empreinte SHA-256 (`seed_hash`) d'une graine aléatoire de 32 octets ; les
+  numéros sont dérivés de façon déterministe (`numbersFromSeed`) et la graine
+  n'est révélée qu'après le tirage (`verifyDraw` permet à tous de recouper).
+  Répartition en pari mutuel : 50 % des ventes + report (`carry_in`) ; 5/5 =
+  60 %, 4/5 = 25 %, 3/5 = 15 % ; les reliquats et la part non gagnée sont
+  reportés au tirage suivant (`carry_out`). Les gains sont crédités par le
+  journal `transactions` (`kind: 'casino_bet'`, `reference: 'loto'`, clé
+  `loto-payout:<ticketId>`). Le Loto n'alimente pas le jackpot.
+- **Jackpot progressif** (`src/jackpot.js`) : contribution de 4 % de chaque mise
+  éligible (`JACKPOT_CONTRIBUTION_BPS=400`), dotation de départ 10 000 GNF,
+  chance de gain 1 sur 2 000 par mise en production
+  (`JACKPOT_WIN_CHANCE_ONE_IN` pour régler, 0 hors production par défaut). Le
+  gain (cagnotte entière) est crédité dans la même transaction SQL que la mise,
+  puis la cagnotte repart de la dotation. Ligne `transactions` `kind: 'jackpot'`
+  avec clé `jackpot:<clé idempotence du pari>` et table `jackpot_wins` unique
+  `(user_id, bet_key)` : aucun double crédit au rejeu. Intégré à roulette,
+  machines à sous, Plinko, Roue, Penalty, Mines, Aviator et Ligue virtuelle ;
+  les réponses de pari exposent `jackpot: { contributionGNF, won, prizeGNF,
+  poolGNF }`.
 
 ### Paris sportifs football
 

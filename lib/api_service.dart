@@ -615,6 +615,70 @@ class ApiService {
       _post('/casino/aviator/cashout', const {});
 
   // ---------------------------------------------------------------------
+  // Lot 2 : Ligue virtuelle, Loto / Tombola, Jackpot progressif
+  // ---------------------------------------------------------------------
+
+  /// État de la journée virtuelle en cours : configuration, matchs, classement
+  /// sur les 30 dernières journées et paris du joueur.
+  static Future<Map<String, dynamic>> fetchVirtualState() =>
+      _get('/casino/virtual/state');
+
+  /// Parie sur le résultat final d'un match virtuel. Les cotes et le scénario
+  /// du match restent côté serveur ; la clé d'idempotence est obligatoire.
+  static Future<Map<String, dynamic>> placeVirtualBet({
+    required String roundId,
+    required String matchId,
+    required String selection,
+    required int amountGNF,
+    String? idempotencyKey,
+  }) {
+    return _post('/casino/virtual/bet', {
+      'roundId': roundId,
+      'matchId': matchId,
+      'selection': selection,
+      'amountGNF': amountGNF,
+    }, idempotencyKey: idempotencyKey);
+  }
+
+  /// État public du Loto : configuration, prochain tirage (empreinte de la
+  /// graine, sans graine ni numéros avant le tirage) et derniers résultats.
+  static Future<Map<String, dynamic>> fetchLotoState() =>
+      _get('/casino/loto/state');
+
+  /// Achète un ticket de Loto (5 numéros distincts, 100 à 500 GNF) rattaché au
+  /// prochain tirage. La clé d'idempotence est obligatoire.
+  static Future<Map<String, dynamic>> purchaseLotoTicket({
+    required List<int> numbers,
+    required int amountGNF,
+    String? idempotencyKey,
+  }) {
+    return _post('/casino/loto/tickets', {
+      'numbers': numbers,
+      'amountGNF': amountGNF,
+    }, idempotencyKey: idempotencyKey);
+  }
+
+  /// Tickets de Loto du joueur connecté, avec leur tirage.
+  static Future<Map<String, dynamic>> fetchMyLotoTickets() async {
+    if (!isAuthenticated) {
+      return const {
+        'success': false,
+        'error': 'Vous n\'êtes pas connecté.',
+      };
+    }
+    return _get('/casino/loto/tickets/mine');
+  }
+
+  /// Vérifie publiquement un tirage tiré : l'empreinte publiée avant le tirage
+  /// est recoupée avec la graine et les numéros publiés après.
+  static Future<Map<String, dynamic>> verifyLotoDraw(String drawId) =>
+      _get('/casino/loto/draws/$drawId/verify');
+
+  /// Cagnotte publique du jackpot progressif et derniers gagnants.
+  static Future<Map<String, dynamic>> fetchJackpot() =>
+      _get('/casino/jackpot');
+
+  // ---------------------------------------------------------------------
   // Paris sportifs football
   // ---------------------------------------------------------------------
 

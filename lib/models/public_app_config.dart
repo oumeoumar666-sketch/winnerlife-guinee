@@ -24,6 +24,9 @@ class PublicAppConfig {
     'plinko',
     'wheel',
     'penalty',
+    'virtual',
+    'loto',
+    'jackpot',
     'football',
     'tournaments',
   ];
