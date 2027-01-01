@@ -84,15 +84,20 @@ football et parties d'échecs arbitrées côté serveur.
   Le classement des autres joueurs n'est exposé qu'une fois le concours réglé.
 - **pilotage de l'application joueur** : réglages globaux dans la table
   `app_settings` (ligne unique `default`) : maintenance avec message
-  personnalisé, annonce d'accueil et activation individuelle des quinze jeux
+  personnalisé, annonce d'accueil, activation individuelle des quinze jeux
   (`chess`, `roulette`, `slots`, `aviator`, `football`, `tournaments`, `mines`,
   `plinko`, `wheel`, `penalty`, `virtual`, `loto`, `jackpot`, `challenges`,
-  `pronostics`). En
+  `pronostics`), affichage de la communauté (`communityEnabled`) et des
+  derniers gains (`recentWinnersEnabled`). Quand `communityEnabled` est faux,
+  `/api/stats/public` renvoie tous les compteurs à zéro et aucun gagnant ;
+  quand `recentWinnersEnabled` est faux, seuls les agrégats sont renvoyés
+  (sans `recentWinners`). En
   maintenance, toutes les routes répondent `503 maintenance` sauf les routes
   publiques de configuration (`/api/auth/config`, `/api/settings/public`,
   `/api/stats/public`, `/api/payments/config`, `/api/football/config`,
   `/api/casino/config`, `/api/casino/jackpot`, `/api/casino/loto/state`,
-  `/api/challenges/config`, `/api/pronostics/config`, `/api/pronostics`), la
+  `/api/challenges/config`, `/api/pronostics/config`, `/api/pronostics`,
+  `/api/ads`, `/api/ads/:id/image`), la
   santé (`GET /api/health`) et l'administration (`/api/admin/...`). Un jeu
   désactivé refuse les prises de jeu concernées par `403 game_disabled`
   (roulette, slots, Aviator à la prise de pari uniquement, Mines à l'ouverture
@@ -102,6 +107,18 @@ football et parties d'échecs arbitrées côté serveur.
   l'alimentation et le tirage lors des mises éligibles — les gains déjà
   acquis restent versés —, football, tournois, échecs, défis 1v1 à la
   création et à l'acceptation, pronostics au dépôt d'un bulletin) ;
+- **publicités de l'application joueur** : table `advertisements` (20
+  publicités au maximum) gérée depuis `/api/admin/ads`. Chaque publicité
+  combine un titre (80 caractères), un texte (320 caractères), un ordre
+  d'affichage (0 à 999), un état actif/brouillon et une image optionnelle
+  (JPEG, PNG ou WebP de 2 Mo maximum, type détecté sur les octets, stockée en
+  base). `GET /api/ads` n'expose que les publicités actives, sans octets
+  d'image : `{ success, ads: [{ id, title, body, sortOrder, hasImage,
+  imageUrl }] }` avec un chemin relatif `/ads/<id>/image?v=…`. L'image
+  publique (`GET /api/ads/:id/image`, `Cache-Control: public, max-age=300`)
+  n'est servie que pour une publicité active ; la route administrateur
+  (`GET /api/admin/ads/:id/image`) sert aussi les brouillons. Toute création,
+  modification, suppression ou envoi d'image est validé et audité ;
 
 **Pas encore fait — à traiter avant d'encaisser de l'argent réel :**
 
@@ -482,8 +499,10 @@ Idempotence : en-tête `Idempotency-Key: <chaîne unique par action>`.
 | --- | --- | --- |
 | `GET` | `/api/health` | État du service et type de stockage. |
 | `GET` | `/api/auth/config` | Canaux de connexion disponibles (`emailLoginEnabled`, `smsLoginEnabled`, message de suspension). |
-| `GET` | `/api/settings/public` | Réglages publics de l'app joueur : `maintenanceEnabled`, `maintenanceMessage`, `announcement`, `games`, `updatedAt` (jamais l'auteur de la modification). |
-| `GET` | `/api/stats/public` | Preuve sociale réelle : `playersCount`, `betsCount`, `totalWonGNF`, `activeTournaments` et `recentWinners` (noms abrégés prénom + initiale, jamais de contact). `Cache-Control: no-store`. |
+| `GET` | `/api/settings/public` | Réglages publics de l'app joueur : `maintenanceEnabled`, `maintenanceMessage`, `announcement`, `games`, `communityEnabled`, `recentWinnersEnabled`, `updatedAt` (jamais l'auteur de la modification). |
+| `GET` | `/api/stats/public` | Preuve sociale réelle : `playersCount`, `betsCount`, `totalWonGNF`, `activeTournaments` et `recentWinners` (noms abrégés prénom + initiale, jamais de contact). Tout est à zéro si `communityEnabled` est faux ; `recentWinners` est vide si `recentWinnersEnabled` est faux. `Cache-Control: no-store`. |
+| `GET` | `/api/ads` | Publicités actives triées par ordre d'affichage (`{ success, ads: [{ id, title, body, sortOrder, hasImage, imageUrl }] }`), sans URL externe. Accessible même en maintenance. |
+| `GET` | `/api/ads/:id/image` | Image de la publicité (JPEG/PNG/WebP), uniquement si la publicité est active ; `404` sinon. `Cache-Control: public, max-age=300`. |
 | `POST` | `/api/auth/request-email-code` | Envoie un code à 6 chiffres par e-mail. |
 | `POST` | `/api/auth/verify-email-code` | Valide le code e-mail, renvoie `userId` + `token` + `email`. |
 | `POST` | `/api/auth/request-code` | Envoie un code SMS (suspendu par défaut, voir `SMS_LOGIN_ENABLED`). |
@@ -508,7 +527,12 @@ Idempotence : en-tête `Idempotency-Key: <chaîne unique par action>`.
 | `POST` | `/api/admin/players/:id/balance` | Ajustement manuel de solde : `{ direction: "credit" \| "debit", amountGNF, reason }` + `Idempotency-Key` facultative ; ligne comptable `admin_adjustment`, audit `player.balance_adjust` (jeton admin). |
 | `POST` | `/api/admin/players/:id/revoke-sessions` | Invalide le jeton de session du joueur (`{ revoked }`, audit `player.sessions_revoke`) (jeton admin). |
 | `GET` | `/api/admin/settings` | Réglages globaux de l'app joueur (`{ settings }`, avec `updatedAt` et `updatedBy`) (jeton admin). |
-| `PUT` / `PATCH` | `/api/admin/settings` | Met à jour tout ou partie des réglages (`maintenanceEnabled`, `maintenanceMessage`, `announcement`, `games`) ; validation stricte `invalid_config` et audit `settings.update` (jeton admin). |
+| `PUT` / `PATCH` | `/api/admin/settings` | Met à jour tout ou partie des réglages (`maintenanceEnabled`, `maintenanceMessage`, `announcement`, `games`, `communityEnabled`, `recentWinnersEnabled`) ; validation stricte `invalid_config` et audit `settings.update` (jeton admin). |
+| `GET` | `/api/admin/ads` | Liste complète des publicités, brouillons compris, avec `imageMime`, `imageUrl` et `adminImageUrl` (jeton admin). |
+| `POST` | `/api/admin/ads` | Crée une publicité (`title`, `body`, `sortOrder`, `active`, `imageBase64` facultatif) ; 20 publicités au maximum, image JPEG/PNG/WebP ≤ 2 Mo (jeton admin). |
+| `PATCH` | `/api/admin/ads/:id` | Modifie une publicité ; `imageBase64` remplace l'image, `removeImage: true` la retire (jeton admin). |
+| `DELETE` | `/api/admin/ads/:id` | Supprime une publicité et son image (jeton admin). |
+| `GET` | `/api/admin/ads/:id/image` | Image d'une publicité, brouillons inclus ; `Cache-Control: private, max-age=300` (jeton admin). |
 | `GET` | `/api/admin/kyc?status=pending` | File d'attente KYC (jeton admin). |
 | `GET` | `/api/admin/kyc/:id/document` | Télécharge la pièce justificative (jeton admin ; type de la liste blanche, `nosniff`, CSP `sandbox`). |
 | `POST` | `/api/admin/kyc/:id/verify` | Valide un dossier KYC (jeton admin). |

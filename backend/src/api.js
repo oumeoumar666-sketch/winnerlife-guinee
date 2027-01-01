@@ -367,6 +367,8 @@ function serializeAppConfig(config) {
     maintenanceEnabled: Boolean(config.maintenanceEnabled),
     maintenanceMessage: config.maintenanceMessage ?? null,
     announcement: config.announcement ?? '',
+    communityEnabled: config.communityEnabled !== false,
+    recentWinnersEnabled: config.recentWinnersEnabled !== false,
     games: { ...(config.games ?? {}) },
     updatedAt: iso(config.updatedAt),
     updatedBy: config.updatedBy ?? null,
@@ -379,9 +381,74 @@ function serializePublicAppConfig(config) {
     maintenanceEnabled: Boolean(config.maintenanceEnabled),
     maintenanceMessage: config.maintenanceMessage ?? null,
     announcement: config.announcement ?? '',
+    communityEnabled: config.communityEnabled !== false,
+    recentWinnersEnabled: config.recentWinnersEnabled !== false,
     games: { ...(config.games ?? {}) },
     updatedAt: iso(config.updatedAt),
   };
+}
+
+/** URL versionnée de l'image d'une publicité (le numéro change à chaque mise à jour). */
+function adImageUrl(ad) {
+  if (!ad?.hasImage && !ad?.imageMime) return null;
+  const stamp = ad.updatedAt ? new Date(ad.updatedAt).getTime() : 0;
+  return `/ads/${encodeURIComponent(ad.id)}/image?v=${Number.isFinite(stamp) ? stamp : 0}`;
+}
+
+/** Publicité exposée au joueur : aucun octet d'image, seulement son URL contrôlée. */
+function serializePublicAd(ad) {
+  const hasImage = Boolean(ad.hasImage ?? ad.imageMime);
+  return {
+    id: ad.id,
+    title: ad.title,
+    body: ad.body,
+    sortOrder: Number(ad.sortOrder ?? 0),
+    hasImage,
+    imageUrl: hasImage ? adImageUrl(ad) : null,
+  };
+}
+
+/** URL versionnée de l'image côté administrateur (brouillons compris). */
+function adminAdImageUrl(ad) {
+  const stamp = ad.updatedAt ? new Date(ad.updatedAt).getTime() : 0;
+  return `/admin/ads/${encodeURIComponent(ad.id)}/image?v=${Number.isFinite(stamp) ? stamp : 0}`;
+}
+
+/** Publicité vue administrateur (sans les octets de l'image). */
+function serializeAd(ad) {
+  const hasImage = Boolean(ad.hasImage ?? ad.imageMime);
+  return {
+    id: ad.id,
+    title: ad.title,
+    body: ad.body,
+    active: ad.active !== false,
+    sortOrder: Number(ad.sortOrder ?? 0),
+    hasImage,
+    imageMime: ad.imageMime ?? null,
+    imageUrl: hasImage ? adImageUrl(ad) : null,
+    adminImageUrl: hasImage ? adminAdImageUrl(ad) : null,
+    createdAt: iso(ad.createdAt),
+    updatedAt: iso(ad.updatedAt),
+    updatedBy: ad.updatedBy ?? null,
+  };
+}
+
+/** Envoie une image publicitaire avec un type contrôlé et sans reniflage. */
+function sendAdImage(res, image, cacheControl) {
+  const mimeType = String(image.mimeType ?? '').toLowerCase();
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(mimeType)) {
+    res.status(415).json({
+      success: false,
+      error: 'Type d’image non pris en charge',
+      code: 'unsupported_ad_image',
+    });
+    return;
+  }
+  res.set('Content-Type', mimeType);
+  res.set('Cache-Control', cacheControl);
+  res.set('X-Content-Type-Options', 'nosniff');
+  res.set('Content-Security-Policy', "default-src 'none'; sandbox");
+  res.send(image.data);
 }
 
 /** Partie archivée telle qu'exposée dans la fiche joueur administrateur. */
@@ -516,6 +583,7 @@ function createApi({
     'tournaments',
     'challenges',
     'pronostics',
+    'ads',
     'casino',
     'football',
     'promo',
@@ -774,6 +842,7 @@ function createApi({
     '/auth/config',
     '/settings/public',
     '/stats/public',
+    '/ads',
     '/payments/config',
     '/football/config',
     '/casino/config',
@@ -791,7 +860,11 @@ function createApi({
       // propre jeton de service) doivent aboutir même en maintenance, sinon
       // un dépôt payé pendant la maintenance ne serait jamais crédité.
       if (req.path.startsWith('/internal/payments/')) return next();
-      if (req.method === 'GET' && PUBLIC_DURING_MAINTENANCE.has(req.path)) {
+      if (
+        req.method === 'GET' &&
+        (PUBLIC_DURING_MAINTENANCE.has(req.path) ||
+          req.path.startsWith('/ads/'))
+      ) {
         return next();
       }
       const config = await store.getAppConfig();
@@ -910,6 +983,30 @@ function createApi({
       const stats = await store.getPublicStats();
       res.set('Cache-Control', 'no-store');
       res.json({ success: true, ...stats });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // --- Publicités publiques (image et texte) ------------------------------
+  //
+  // Seules les publicités actives sont exposées. L'image est servie par une
+  // route dédiée avec un type contrôlé (JPEG, PNG ou WebP) ; une publicité
+  // désactivée ne laisse fuiter ni son texte ni son image.
+
+  router.get('/ads', async (req, res, next) => {
+    try {
+      const ads = await store.listAds({ activeOnly: true });
+      res.json({ success: true, ads: ads.map(serializePublicAd) });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.get('/ads/:id/image', async (req, res, next) => {
+    try {
+      const image = await store.getAdImage(req.params.id, { activeOnly: true });
+      sendAdImage(res, image, 'public, max-age=300');
     } catch (error) {
       next(error);
     }
@@ -4798,6 +4895,8 @@ function createApi({
           fields: Object.keys(req.body ?? {}),
           maintenanceEnabled: config.maintenanceEnabled,
           previousMaintenanceEnabled: Boolean(before.maintenanceEnabled),
+          communityEnabled: config.communityEnabled !== false,
+          recentWinnersEnabled: config.recentWinnersEnabled !== false,
           disabledGames,
           announcementLength: (config.announcement ?? '').length,
         },
@@ -4829,6 +4928,101 @@ function createApi({
       targetId: () => 'default',
     }),
     updateSettingsHandler,
+  );
+
+  // --- Administration : publicités (image et texte) -----------------------
+
+  router.get('/admin/ads', requireAdmin, async (req, res, next) => {
+    try {
+      const ads = await store.listAds();
+      res.json({ success: true, ads: ads.map(serializeAd) });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // Aperçu admin : sert aussi l'image des publicités désactivées, jamais
+  // exposée par la route publique.
+  router.get('/admin/ads/:id/image', requireAdmin, async (req, res, next) => {
+    try {
+      const image = await store.getAdImage(req.params.id, { activeOnly: false });
+      sendAdImage(res, image, 'private, max-age=300');
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post(
+    '/admin/ads',
+    requireAdmin,
+    auditAdmin('ads.create', 'ad'),
+    async (req, res, next) => {
+      try {
+        const ad = await store.createAd(req.body ?? {}, {
+          updatedBy: adminActor(req),
+        });
+        if (res.locals.audit) res.locals.audit.targetId = ad.id;
+        await recordAudit(req, res, {
+          details: {
+            title: ad.title,
+            active: ad.active,
+            hasImage: ad.hasImage,
+          },
+        });
+        res.status(201).json({
+          success: true,
+          ad: serializeAd(ad),
+          message: 'Publicité créée',
+        });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.patch(
+    '/admin/ads/:id',
+    requireAdmin,
+    auditAdmin('ads.update', 'ad'),
+    async (req, res, next) => {
+      try {
+        const ad = await store.updateAd(req.params.id, req.body ?? {}, {
+          updatedBy: adminActor(req),
+        });
+        await recordAudit(req, res, {
+          details: {
+            fields: Object.keys(req.body ?? {}),
+            title: ad.title,
+            active: ad.active,
+            hasImage: ad.hasImage,
+          },
+        });
+        res.json({
+          success: true,
+          ad: serializeAd(ad),
+          message: 'Publicité mise à jour',
+        });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.delete(
+    '/admin/ads/:id',
+    requireAdmin,
+    auditAdmin('ads.delete', 'ad'),
+    async (req, res, next) => {
+      try {
+        const ad = await store.deleteAd(req.params.id);
+        await recordAudit(req, res, {
+          details: { title: ad.title },
+        });
+        res.json({ success: true, deletedId: ad.id, message: 'Publicité supprimée' });
+      } catch (error) {
+        next(error);
+      }
+    },
   );
 
   // --- Administration : journal d'audit -----------------------------------

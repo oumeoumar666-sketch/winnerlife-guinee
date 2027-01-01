@@ -241,6 +241,10 @@ function defaultAppConfig() {
     maintenanceEnabled: false,
     maintenanceMessage: DEFAULT_MAINTENANCE_MESSAGE,
     announcement: '',
+    // Preuve sociale : la communauté (chiffres agrégés) et les derniers gains
+    // (gagnants abrégés) sont affichés par défaut, coupables depuis Gestion.
+    communityEnabled: true,
+    recentWinnersEnabled: true,
     games: defaultAppGames(),
   };
 }
@@ -272,6 +276,8 @@ function resolveAppConfig(input, previous = null) {
     'maintenanceEnabled',
     'maintenanceMessage',
     'announcement',
+    'communityEnabled',
+    'recentWinnersEnabled',
     'games',
   ]);
   for (const key of Object.keys(input)) {
@@ -288,6 +294,8 @@ function resolveAppConfig(input, previous = null) {
     maintenanceMessage:
       base.maintenanceMessage || DEFAULT_MAINTENANCE_MESSAGE,
     announcement: base.announcement || '',
+    communityEnabled: base.communityEnabled !== false,
+    recentWinnersEnabled: base.recentWinnersEnabled !== false,
     games: { ...defaultAppGames(), ...(base.games ?? {}) },
   };
   if (input.maintenanceEnabled !== undefined) {
@@ -298,6 +306,16 @@ function resolveAppConfig(input, previous = null) {
       );
     }
     output.maintenanceEnabled = input.maintenanceEnabled;
+  }
+  for (const key of ['communityEnabled', 'recentWinnersEnabled']) {
+    if (input[key] === undefined) continue;
+    if (typeof input[key] !== 'boolean') {
+      throw new ApiError(
+        'invalid_config',
+        `${key} doit valoir true ou false`,
+      );
+    }
+    output[key] = input[key];
   }
   if (input.maintenanceMessage !== undefined) {
     const message = normalizeAppText(input.maintenanceMessage, {
@@ -334,6 +352,165 @@ function resolveAppConfig(input, previous = null) {
     }
   }
   return output;
+}
+
+// ---------------------------------------------------------------------------
+// Publicités affichées dans l'application joueur (gérées depuis Gestion)
+// ---------------------------------------------------------------------------
+
+const AD_MAX_COUNT = 20;
+const AD_TITLE_MAX = 80;
+const AD_BODY_MAX = 320;
+const AD_MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+const AD_IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+
+function normalizeAdText(raw, { max, label, required = false }) {
+  if (raw == null) {
+    if (required) throw new ApiError('invalid_ad', `${label} obligatoire`);
+    return '';
+  }
+  if (typeof raw !== 'string') {
+    throw new ApiError('invalid_ad', `${label} invalide`);
+  }
+  const text = raw.replace(/\s+/g, ' ').trim();
+  if (
+    (required && !text) ||
+    text.length > max ||
+    /[\u0000-\u001f\u007f]/.test(text)
+  ) {
+    throw new ApiError(
+      'invalid_ad',
+      required && !text
+        ? `${label} obligatoire`
+        : `${label} invalide (${max} caractères maximum)`,
+    );
+  }
+  return text;
+}
+
+/** Décode et vérifie une image publicitaire (signature réelle du fichier). */
+function parseAdImageBase64(raw) {
+  if (typeof raw !== 'string') {
+    throw new ApiError('invalid_ad_image', 'Image publicitaire invalide');
+  }
+  const cleaned = raw
+    .replace(/^data:[^;]+;base64,/, '')
+    .replace(/\s/g, '');
+  if (
+    cleaned.length < 16 ||
+    cleaned.length > Math.ceil((AD_MAX_IMAGE_BYTES * 4) / 3) + 4 ||
+    !/^[A-Za-z0-9+/]+={0,2}$/.test(cleaned)
+  ) {
+    throw new ApiError(
+      'invalid_ad_image',
+      'Image publicitaire invalide ou trop volumineuse (2 Mo maximum)',
+    );
+  }
+  const buffer = Buffer.from(cleaned, 'base64');
+  if (buffer.length < 16 || buffer.length > AD_MAX_IMAGE_BYTES) {
+    throw new ApiError(
+      'invalid_ad_image',
+      'Image publicitaire vide ou trop volumineuse (2 Mo maximum)',
+    );
+  }
+  const imageMime = sniffDocumentMime(buffer);
+  if (!imageMime || !AD_IMAGE_MIME_TYPES.has(imageMime)) {
+    throw new ApiError(
+      'invalid_ad_image_type',
+      'Format d’image accepté : JPEG, PNG ou WebP',
+    );
+  }
+  return { imageMime, imageBase64: buffer.toString('base64') };
+}
+
+/**
+ * Valide une création ou une modification partielle de publicité. Les champs
+ * inconnus sont refusés ; titre et texte sont obligatoires à la création.
+ */
+function resolveAdInput(input, { create = false } = {}) {
+  if (input == null || typeof input !== 'object' || Array.isArray(input)) {
+    throw new ApiError('invalid_ad', 'Publicité invalide');
+  }
+  const allowed = new Set([
+    'title',
+    'body',
+    'active',
+    'sortOrder',
+    'imageBase64',
+    'removeImage',
+  ]);
+  for (const key of Object.keys(input)) {
+    if (!allowed.has(key)) {
+      throw new ApiError('invalid_ad', `Champ publicitaire inconnu : ${key}`);
+    }
+  }
+  const output = {};
+  if (create || input.title !== undefined) {
+    output.title = normalizeAdText(input.title, {
+      max: AD_TITLE_MAX,
+      label: 'Titre',
+      required: true,
+    });
+  }
+  if (create || input.body !== undefined) {
+    output.body = normalizeAdText(input.body, {
+      max: AD_BODY_MAX,
+      label: 'Texte',
+      required: true,
+    });
+  }
+  if (input.active !== undefined) {
+    if (typeof input.active !== 'boolean') {
+      throw new ApiError('invalid_ad', 'active doit valoir true ou false');
+    }
+    output.active = input.active;
+  } else if (create) {
+    output.active = true;
+  }
+  if (input.sortOrder !== undefined) {
+    const order = Number(input.sortOrder);
+    if (!Number.isInteger(order) || order < 0 || order > 999) {
+      throw new ApiError('invalid_ad', 'Ordre d’affichage invalide (0 à 999)');
+    }
+    output.sortOrder = order;
+  } else if (create) {
+    output.sortOrder = 0;
+  }
+  const hasImageReplacement =
+    input.imageBase64 !== undefined &&
+    input.imageBase64 !== null &&
+    input.imageBase64 !== '';
+  if (input.removeImage !== undefined && typeof input.removeImage !== 'boolean') {
+    throw new ApiError('invalid_ad', 'removeImage doit valoir true ou false');
+  }
+  if (hasImageReplacement && input.removeImage === true) {
+    throw new ApiError(
+      'invalid_ad',
+      'Impossible de remplacer et supprimer l’image en même temps',
+    );
+  }
+  if (hasImageReplacement) {
+    Object.assign(output, parseAdImageBase64(input.imageBase64));
+  } else if (input.removeImage === true) {
+    output.removeImage = true;
+  }
+  return output;
+}
+
+/** Vue allégée d'une publicité (jamais les octets de l'image en liste). */
+function adSummary(ad) {
+  return {
+    id: ad.id,
+    title: ad.title,
+    body: ad.body,
+    active: ad.active !== false,
+    sortOrder: Number.isInteger(Number(ad.sortOrder)) ? Number(ad.sortOrder) : 0,
+    imageMime: ad.imageMime ?? null,
+    hasImage: Boolean(ad.hasImage ?? ad.imageMime ?? ad.imageBase64),
+    createdAt: ad.createdAt ?? null,
+    updatedAt: ad.updatedAt ?? null,
+    updatedBy: ad.updatedBy ?? null,
+  };
 }
 
 /** Motif obligatoire et borné pour tout ajustement manuel de solde. */
@@ -671,6 +848,7 @@ class MemoryStore {
     this.blockedPlayers = new Map();
     this.adminAudit = [];
     this.appConfig = null;
+    this.ads = new Map();
     if (seed) this._seedTournament();
   }
 
@@ -1559,12 +1737,25 @@ class MemoryStore {
    */
   async getPublicStats({ recentLimit = 6 } = {}) {
     const now = new Date(this.clock());
+    const config = await this.getAppConfig();
+    if (config.communityEnabled === false) {
+      return {
+        playersCount: 0,
+        betsCount: 0,
+        totalWonGNF: 0,
+        activeTournaments: 0,
+        recentWinners: [],
+        generatedAt: now.toISOString(),
+      };
+    }
+    const recentWinnersEnabled = config.recentWinnersEnabled !== false;
     const limit = clampLimit(recentLimit, 6, PUBLIC_WINNERS_LIMIT);
     const winners = [];
     let betsCount = 0;
     let totalWonGNF = 0;
 
     const addWinner = (userId, label, category, amountGNF, at) => {
+      if (!recentWinnersEnabled) return;
       const amount = Number(amountGNF);
       if (!Number.isFinite(amount) || amount <= 0) return;
       winners.push({
@@ -1698,6 +1889,98 @@ class MemoryStore {
     return {
       ...this.appConfig,
       games: { ...this.appConfig.games },
+    };
+  }
+
+  // --- Publicités ---------------------------------------------------------
+
+  async listAds({ activeOnly = false } = {}) {
+    return [...this.ads.values()]
+      .filter((ad) => !activeOnly || ad.active !== false)
+      .sort(
+        (a, b) =>
+          a.sortOrder - b.sortOrder ||
+          new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+      )
+      .map(adSummary);
+  }
+
+  async getAd(adId) {
+    const ad = this.ads.get(adId);
+    if (!ad) throw new ApiError('ad_not_found', 'Publicité inconnue', 404);
+    return adSummary(ad);
+  }
+
+  async createAd(input, { updatedBy = null } = {}) {
+    if (this.ads.size >= AD_MAX_COUNT) {
+      throw new ApiError(
+        'too_many_ads',
+        `Nombre maximal de publicités atteint (${AD_MAX_COUNT})`,
+        409,
+      );
+    }
+    const data = resolveAdInput(input, { create: true });
+    const actor = updatedBy ? String(updatedBy).slice(0, 80) : null;
+    const now = new Date(this.clock());
+    const ad = {
+      id: newId('ad'),
+      title: data.title,
+      body: data.body,
+      active: data.active !== false,
+      sortOrder: data.sortOrder ?? 0,
+      imageMime: data.imageMime ?? null,
+      imageBase64: data.imageBase64 ?? null,
+      createdAt: now,
+      updatedAt: now,
+      updatedBy: actor,
+    };
+    this.ads.set(ad.id, ad);
+    return adSummary(ad);
+  }
+
+  async updateAd(adId, input, { updatedBy = null } = {}) {
+    const ad = this.ads.get(adId);
+    if (!ad) throw new ApiError('ad_not_found', 'Publicité inconnue', 404);
+    const data = resolveAdInput(input, { create: false });
+    if (Object.keys(data).length === 0) {
+      throw new ApiError('invalid_ad', 'Aucune modification fournie');
+    }
+    if (data.title !== undefined) ad.title = data.title;
+    if (data.body !== undefined) ad.body = data.body;
+    if (data.active !== undefined) ad.active = data.active;
+    if (data.sortOrder !== undefined) ad.sortOrder = data.sortOrder;
+    if (data.imageMime) {
+      ad.imageMime = data.imageMime;
+      ad.imageBase64 = data.imageBase64;
+    } else if (data.removeImage) {
+      ad.imageMime = null;
+      ad.imageBase64 = null;
+    }
+    ad.updatedAt = new Date(this.clock());
+    ad.updatedBy = updatedBy ? String(updatedBy).slice(0, 80) : null;
+    return adSummary(ad);
+  }
+
+  async deleteAd(adId) {
+    const ad = this.ads.get(adId);
+    if (!ad) throw new ApiError('ad_not_found', 'Publicité inconnue', 404);
+    this.ads.delete(adId);
+    return adSummary(ad);
+  }
+
+  async getAdImage(adId, { activeOnly = false } = {}) {
+    const ad = this.ads.get(adId);
+    if (
+      !ad ||
+      (activeOnly && ad.active === false) ||
+      !ad.imageMime ||
+      !ad.imageBase64
+    ) {
+      throw new ApiError('ad_not_found', 'Publicité inconnue', 404);
+    }
+    return {
+      mimeType: ad.imageMime,
+      data: Buffer.from(ad.imageBase64, 'base64'),
     };
   }
 
@@ -7192,6 +7475,18 @@ class PostgresStore {
    * sans donner accès aux comptes, et derniers gains abrégés.
    */
   async getPublicStats({ recentLimit = 6 } = {}) {
+    const config = await this.getAppConfig();
+    if (config.communityEnabled === false) {
+      return {
+        playersCount: 0,
+        betsCount: 0,
+        totalWonGNF: 0,
+        activeTournaments: 0,
+        recentWinners: [],
+        generatedAt: new Date().toISOString(),
+      };
+    }
+    const recentWinnersEnabled = config.recentWinnersEnabled !== false;
     const limit = clampLimit(recentLimit, 6, PUBLIC_WINNERS_LIMIT);
     const summary = await this.pool.query(
       `select
@@ -7218,59 +7513,62 @@ class PostgresStore {
       Number(row.aviator_won ?? 0) +
       Number(row.prizes_won ?? 0);
 
-    const winnersResult = await this.pool.query(
-      `select * from (
-         select u.display_name, b.selection_label as label,
-                'football' as category, b.payout_gnf as amount,
-                coalesce(b.settled_at, b.created_at) as at
-           from football_bets b
-           join users u on u.id = b.user_id
-          where b.status in ('won', 'cashed_out') and b.payout_gnf > 0
-         union all
-         select u.display_name, c.selection_label as label,
-                'football' as category, c.payout_gnf as amount,
-                coalesce(c.settled_at, c.created_at) as at
-           from football_combo_bets c
-           join users u on u.id = c.user_id
-          where c.status in ('won', 'cashed_out') and c.payout_gnf > 0
-         union all
-         select u.display_name, cb.game as label,
-                'casino' as category, cb.payout_gnf as amount,
-                cb.created_at as at
-           from casino_bets cb
-           join users u on u.id = cb.user_id
-          where cb.payout_gnf > cb.stake_gnf
-         union all
-         select u.display_name, 'Aviator' as label,
-                'casino' as category, ab.payout_gnf as amount,
-                coalesce(ab.settled_at, ab.created_at) as at
-           from aviator_bets ab
-           join users u on u.id = ab.user_id
-          where ab.status = 'won' and ab.payout_gnf > 0
-         union all
-         select u.display_name, 'Tournoi d’échecs' as label,
-                'tournament' as category, t.amount_gnf as amount,
-                coalesce(t.settled_at, t.created_at) as at
-           from transactions t
-           join users u on u.id = t.user_id
-          where t.kind = 'tournament_prize'
-            and t.status = 'completed'
-            and t.amount_gnf > 0
-       ) recent
-       order by at desc
-       limit $1`,
-      [limit],
-    );
-    const recentWinners = winnersResult.rows.map((winner) => ({
-      name: publicWinnerName(winner.display_name),
-      label:
-        winner.category === 'casino'
-          ? publicCasinoLabel(winner.label)
-          : winner.label,
-      category: winner.category,
-      amountGNF: Number(winner.amount),
-      at: winner.at ? new Date(winner.at).toISOString() : null,
-    }));
+    let recentWinners = [];
+    if (recentWinnersEnabled) {
+      const winnersResult = await this.pool.query(
+        `select * from (
+           select u.display_name, b.selection_label as label,
+                  'football' as category, b.payout_gnf as amount,
+                  coalesce(b.settled_at, b.created_at) as at
+             from football_bets b
+             join users u on u.id = b.user_id
+            where b.status in ('won', 'cashed_out') and b.payout_gnf > 0
+           union all
+           select u.display_name, c.selection_label as label,
+                  'football' as category, c.payout_gnf as amount,
+                  coalesce(c.settled_at, c.created_at) as at
+             from football_combo_bets c
+             join users u on u.id = c.user_id
+            where c.status in ('won', 'cashed_out') and c.payout_gnf > 0
+           union all
+           select u.display_name, cb.game as label,
+                  'casino' as category, cb.payout_gnf as amount,
+                  cb.created_at as at
+             from casino_bets cb
+             join users u on u.id = cb.user_id
+            where cb.payout_gnf > cb.stake_gnf
+           union all
+           select u.display_name, 'Aviator' as label,
+                  'casino' as category, ab.payout_gnf as amount,
+                  coalesce(ab.settled_at, ab.created_at) as at
+             from aviator_bets ab
+             join users u on u.id = ab.user_id
+            where ab.status = 'won' and ab.payout_gnf > 0
+           union all
+           select u.display_name, 'Tournoi d’échecs' as label,
+                  'tournament' as category, t.amount_gnf as amount,
+                  coalesce(t.settled_at, t.created_at) as at
+             from transactions t
+             join users u on u.id = t.user_id
+            where t.kind = 'tournament_prize'
+              and t.status = 'completed'
+              and t.amount_gnf > 0
+         ) recent
+         order by at desc
+         limit $1`,
+        [limit],
+      );
+      recentWinners = winnersResult.rows.map((winner) => ({
+        name: publicWinnerName(winner.display_name),
+        label:
+          winner.category === 'casino'
+            ? publicCasinoLabel(winner.label)
+            : winner.label,
+        category: winner.category,
+        amountGNF: Number(winner.amount),
+        at: winner.at ? new Date(winner.at).toISOString() : null,
+      }));
+    }
 
     return {
       playersCount: Number(row.players ?? 0),
@@ -7306,6 +7604,8 @@ class PostgresStore {
       maintenanceMessage:
         row?.maintenance_message || DEFAULT_MAINTENANCE_MESSAGE,
       announcement: row?.announcement || '',
+      communityEnabled: row ? row.community_enabled !== false : true,
+      recentWinnersEnabled: row ? row.recent_winners_enabled !== false : true,
       games: { ...defaultAppGames(), ...games },
       updatedAt: row?.updated_at ?? null,
       updatedBy: row?.updated_by ?? null,
@@ -7328,13 +7628,15 @@ class PostgresStore {
     const actor = updatedBy ? String(updatedBy).slice(0, 80) : null;
     const result = await this.pool.query(
       `insert into app_settings
-         (id, maintenance_enabled, maintenance_message, announcement, games,
-          updated_at, updated_by)
-       values ('default', $1, $2, $3, $4::jsonb, now(), $5)
+         (id, maintenance_enabled, maintenance_message, announcement,
+          community_enabled, recent_winners_enabled, games, updated_at, updated_by)
+       values ('default', $1, $2, $3, $4, $5, $6::jsonb, now(), $7)
        on conflict (id) do update set
          maintenance_enabled = excluded.maintenance_enabled,
          maintenance_message = excluded.maintenance_message,
          announcement = excluded.announcement,
+         community_enabled = excluded.community_enabled,
+         recent_winners_enabled = excluded.recent_winners_enabled,
          games = excluded.games,
          updated_at = now(),
          updated_by = excluded.updated_by
@@ -7343,11 +7645,164 @@ class PostgresStore {
         next.maintenanceEnabled,
         next.maintenanceMessage,
         next.announcement,
+        next.communityEnabled !== false,
+        next.recentWinnersEnabled !== false,
         JSON.stringify(next.games),
         actor,
       ],
     );
     return this._mapAppConfig(result.rows[0]);
+  }
+
+  // --- Publicités ---------------------------------------------------------
+
+  _mapAd(row) {
+    return adSummary({
+      id: row.id,
+      title: row.title,
+      body: row.body,
+      active: Boolean(row.active),
+      sortOrder: Number(row.sort_order ?? 0),
+      imageMime: row.image_mime ?? null,
+      hasImage: Boolean(row.image_mime),
+      createdAt: row.created_at ?? null,
+      updatedAt: row.updated_at ?? null,
+      updatedBy: row.updated_by ?? null,
+    });
+  }
+
+  async listAds({ activeOnly = false } = {}) {
+    const result = await this.pool.query(
+      `select id, title, body, active, sort_order, image_mime,
+              created_at, updated_at, updated_by
+         from advertisements
+         ${activeOnly ? 'where active = true' : ''}
+         order by sort_order asc, created_at desc`,
+    );
+    return result.rows.map((row) => this._mapAd(row));
+  }
+
+  async getAd(adId) {
+    const result = await this.pool.query(
+      `select id, title, body, active, sort_order, image_mime,
+              created_at, updated_at, updated_by
+         from advertisements where id = $1`,
+      [adId],
+    );
+    if (!result.rowCount) {
+      throw new ApiError('ad_not_found', 'Publicité inconnue', 404);
+    }
+    return this._mapAd(result.rows[0]);
+  }
+
+  async createAd(input, { updatedBy = null } = {}) {
+    const data = resolveAdInput(input, { create: true });
+    const count = await this.pool.query(
+      'select count(*) as total from advertisements',
+    );
+    if (Number(count.rows[0]?.total ?? 0) >= AD_MAX_COUNT) {
+      throw new ApiError(
+        'too_many_ads',
+        `Nombre maximal de publicités atteint (${AD_MAX_COUNT})`,
+        409,
+      );
+    }
+    const actor = updatedBy ? String(updatedBy).slice(0, 80) : null;
+    const result = await this.pool.query(
+      `insert into advertisements
+         (id, title, body, active, sort_order, image_mime, image_data,
+          created_at, updated_at, updated_by)
+       values ($1, $2, $3, $4, $5, $6, $7, now(), now(), $8)
+       returning id, title, body, active, sort_order, image_mime,
+                 created_at, updated_at, updated_by`,
+      [
+        newId('ad'),
+        data.title,
+        data.body,
+        data.active !== false,
+        data.sortOrder ?? 0,
+        data.imageMime ?? null,
+        data.imageBase64 ?? null,
+        actor,
+      ],
+    );
+    return this._mapAd(result.rows[0]);
+  }
+
+  async updateAd(adId, input, { updatedBy = null } = {}) {
+    const existing = await this.pool.query(
+      'select id from advertisements where id = $1',
+      [adId],
+    );
+    if (!existing.rowCount) {
+      throw new ApiError('ad_not_found', 'Publicité inconnue', 404);
+    }
+    const data = resolveAdInput(input, { create: false });
+    if (Object.keys(data).length === 0) {
+      throw new ApiError('invalid_ad', 'Aucune modification fournie');
+    }
+    const values = [];
+    const sets = [];
+    const push = (column, value) => {
+      values.push(value);
+      sets.push(`${column} = $${values.length}`);
+    };
+    if (data.title !== undefined) push('title', data.title);
+    if (data.body !== undefined) push('body', data.body);
+    if (data.active !== undefined) push('active', data.active);
+    if (data.sortOrder !== undefined) push('sort_order', data.sortOrder);
+    if (data.imageMime) {
+      push('image_mime', data.imageMime);
+      push('image_data', data.imageBase64);
+    } else if (data.removeImage) {
+      sets.push('image_mime = null');
+      sets.push('image_data = null');
+    }
+    push('updated_at', new Date());
+    values.push(updatedBy ? String(updatedBy).slice(0, 80) : null);
+    sets.push(`updated_by = $${values.length}`);
+    values.push(adId);
+    const result = await this.pool.query(
+      `update advertisements set ${sets.join(', ')}
+        where id = $${values.length}
+        returning id, title, body, active, sort_order, image_mime,
+                  created_at, updated_at, updated_by`,
+      values,
+    );
+    return this._mapAd(result.rows[0]);
+  }
+
+  async deleteAd(adId) {
+    const result = await this.pool.query(
+      `delete from advertisements where id = $1
+        returning id, title, body, active, sort_order, image_mime,
+                  created_at, updated_at, updated_by`,
+      [adId],
+    );
+    if (!result.rowCount) {
+      throw new ApiError('ad_not_found', 'Publicité inconnue', 404);
+    }
+    return this._mapAd(result.rows[0]);
+  }
+
+  async getAdImage(adId, { activeOnly = false } = {}) {
+    const result = await this.pool.query(
+      'select image_mime, image_data, active from advertisements where id = $1',
+      [adId],
+    );
+    const row = result.rows[0];
+    if (
+      !row ||
+      (activeOnly && !row.active) ||
+      !row.image_mime ||
+      !row.image_data
+    ) {
+      throw new ApiError('ad_not_found', 'Publicité inconnue', 404);
+    }
+    return {
+      mimeType: row.image_mime,
+      data: Buffer.from(row.image_data, 'base64'),
+    };
   }
 
   // --- Journal d'audit ----------------------------------------------------

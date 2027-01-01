@@ -572,14 +572,41 @@ create index if not exists promo_redemptions_user_idx
 -- correspond aux valeurs par défaut (aucune maintenance, tous les jeux
 -- actifs, aucune annonce).
 create table if not exists app_settings (
-  id                  text primary key,
-  maintenance_enabled boolean not null default false,
-  maintenance_message text,
-  announcement        text,
-  games               jsonb not null default '{}'::jsonb,
-  updated_at          timestamptz not null default now(),
-  updated_by          text
+  id                     text primary key,
+  maintenance_enabled    boolean not null default false,
+  maintenance_message    text,
+  announcement           text,
+  community_enabled      boolean not null default true,
+  recent_winners_enabled boolean not null default true,
+  games                  jsonb not null default '{}'::jsonb,
+  updated_at             timestamptz not null default now(),
+  updated_by             text
 );
+
+alter table app_settings
+  add column if not exists community_enabled boolean not null default true;
+alter table app_settings
+  add column if not exists recent_winners_enabled boolean not null default true;
+
+-- Publicités (image et texte) diffusées dans l'application joueur et gérées
+-- depuis Gestion WinnerLife. L'image est stockée encodée en base64 (comme
+-- les pièces KYC) et servie uniquement par une route dédiée avec un type
+-- contrôlé ; les listes ne renvoient jamais les octets.
+create table if not exists advertisements (
+  id          text primary key,
+  title       text not null,
+  body        text not null,
+  active      boolean not null default true,
+  sort_order  int not null default 0 check (sort_order >= 0),
+  image_mime  text,
+  image_data  text,
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now(),
+  updated_by  text
+);
+
+create index if not exists advertisements_active_idx
+  on advertisements (active, sort_order, created_at desc);
 
 -- Tournoi d'échecs par défaut, pour que l'app ait quelque chose à afficher.
 insert into tournaments (id, name, game, format, entry_fee_gnf, max_players, rounds, move_time_ms, status)

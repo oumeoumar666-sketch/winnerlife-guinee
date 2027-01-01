@@ -65,6 +65,7 @@ const API_PATH_SEGMENTS = new Set([
   'tournaments',
   'challenges',
   'pronostics',
+  'ads',
   'casino',
   'football',
   'promo',
@@ -262,6 +263,9 @@ async function buildServer(options = {}) {
   // Les pièces KYC peuvent être des photos volumineuses : limite dédiée,
   // appliquée avant le parseur JSON global (32 Ko) qui les rejetterait.
   app.use(['/api/kyc', '/kyc'], express.json({ limit: '6mb' }));
+  // Les visuels publicitaires (2 Mo maximum) transitent en base64 depuis
+  // Gestion : même limite dédiée avant le parseur JSON global (32 Ko).
+  app.use(['/api/admin/ads', '/admin/ads'], express.json({ limit: '4mb' }));
   app.use(express.json({ limit: '32kb' }));
 
   // Aviator tourne en continu : une manche d'attente, un vol, un crash, puis
