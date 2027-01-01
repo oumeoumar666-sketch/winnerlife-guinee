@@ -139,6 +139,10 @@ class ApiService {
   static Future<Map<String, dynamic>> fetchPublicStats() =>
       _get('/stats/public');
 
+  /// Publicités actives (image et texte) gérées depuis Gestion WinnerLife.
+  /// Le serveur ne renvoie que les publicités activées, triées par ordre.
+  static Future<Map<String, dynamic>> fetchAds() => _get('/ads');
+
   /// Demande un code de connexion par e-mail.
   static Future<Map<String, dynamic>> requestEmailCode(String address) =>
       _post('/auth/request-email-code', {'email': address.trim()});

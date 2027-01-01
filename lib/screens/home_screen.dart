@@ -7,16 +7,18 @@ import '../football/football_combo_sheet.dart';
 import '../football/football_logic.dart';
 import '../football/football_match_screen.dart';
 import '../football/football_style.dart';
+import '../models/ad.dart';
 import '../models/public_app_config.dart';
 import '../models/public_stats.dart';
 import '../routes.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
+import '../widgets/ad_banner.dart';
 import '../widgets/community_proof.dart';
 import '../widgets/game_art.dart';
 import '../widgets/game_hero_card.dart';
 
-/// Accueil « Nuit d'Or » : solde réel, matchs en direct et à venir, annonce de
+/// Accueil bleu et blanc : solde réel, matchs en direct et à venir, annonce de
 /// l'administration, univers de jeu et raccourcis. Les réglages publics
 /// (`/settings/public`) pilotent la maintenance, le bandeau d'annonce et les
 /// jeux masqués.
@@ -53,6 +55,7 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _matchesLoaded = false;
   String? _matchesError;
   PublicStats? _stats;
+  List<Ad> _ads = const <Ad>[];
 
   @override
   void initState() {
@@ -61,7 +64,12 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _loadAll() async {
-    await Future.wait([_loadBalance(), _loadConfig(), _loadStats()]);
+    await Future.wait([
+      _loadBalance(),
+      _loadConfig(),
+      _loadStats(),
+      _loadAds(),
+    ]);
     if (!mounted) return;
     if (_config.maintenanceEnabled) return;
     if (_config.isGameEnabled('football')) {
@@ -139,6 +147,21 @@ class _HomeScreenState extends State<HomeScreen> {
     if (!mounted) return;
     setState(() {
       _stats = PublicStats.fromResponse(response);
+    });
+  }
+
+  /// Charge les publicités actives ; en cas d'échec ou de liste vide, aucun
+  /// bloc publicitaire n'est affiché.
+  Future<void> _loadAds() async {
+    Map<String, dynamic> response;
+    try {
+      response = await ApiService.fetchAds();
+    } catch (_) {
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _ads = Ad.listFromResponse(response);
     });
   }
 
@@ -539,10 +562,15 @@ class _HomeScreenState extends State<HomeScreen> {
         onWithdraw: () => _openWallet(1),
         onRefresh: _loadBalance,
       ),
-      if (_stats case final stats? when stats.hasActivity) ...[
+      if (_ads.isNotEmpty) ...[
+        const SizedBox(height: 14),
+        AdBanner(ads: _ads),
+      ],
+      if (_stats case final stats?
+          when stats.hasActivity && config.communityEnabled) ...[
         const SizedBox(height: 22),
         CommunityHighlights(stats: stats),
-        if (stats.recentWinners.isNotEmpty) ...[
+        if (config.recentWinnersEnabled && stats.recentWinners.isNotEmpty) ...[
           const SizedBox(height: 12),
           WinnersFeedCard(stats: stats, maxWinners: 3),
         ],
@@ -628,7 +656,7 @@ class _HomeScreenState extends State<HomeScreen> {
           icon: Icons.emoji_events_rounded,
           title: 'Défis 1v1',
           subtitle: 'Échecs avec mise : le vainqueur empoche la cagnotte',
-          accent: const Color(0xFF64B5F6),
+          accent: const Color(0xFF1E88E5),
           onTap: _openChallenges,
         ),
         const SizedBox(height: 12),
@@ -638,7 +666,7 @@ class _HomeScreenState extends State<HomeScreen> {
           icon: Icons.quiz_rounded,
           title: 'Concours de pronostics',
           subtitle: 'Pronostiquez le 1/X/2 et gagnez la dotation',
-          accent: const Color(0xFFF06292),
+          accent: const Color(0xFFD81B60),
           onTap: _openPronostics,
         ),
         const SizedBox(height: 12),
@@ -764,7 +792,7 @@ class _AnnouncementBanner extends StatelessWidget {
             alignment: Alignment.center,
             child: const Icon(
               Icons.campaign_rounded,
-              color: Color(0xFF21180A),
+              color: AppColors.onPrimary,
               size: 22,
             ),
           ),
@@ -817,7 +845,7 @@ class _MaintenanceCard extends StatelessWidget {
         border: Border.all(color: AppColors.gold.withValues(alpha: 0.35)),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.35),
+            color: AppColors.gold.withValues(alpha: 0.14),
             blurRadius: 28,
             offset: const Offset(0, 14),
           ),
@@ -966,7 +994,7 @@ class _TopBar extends StatelessWidget {
           child: const Text(
             'W',
             style: TextStyle(
-              color: Color(0xFF21180A),
+              color: AppColors.onPrimary,
               fontSize: 24,
               fontWeight: FontWeight.w900,
               letterSpacing: -1,
@@ -1068,6 +1096,8 @@ class _WalletCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final compactFilled = FilledButton.styleFrom(
+      backgroundColor: Colors.white,
+      foregroundColor: AppColors.goldDeep,
       minimumSize: const Size(0, 36),
       padding: const EdgeInsets.symmetric(horizontal: 10),
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -1075,6 +1105,8 @@ class _WalletCard extends StatelessWidget {
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
     );
     final compactOutlined = OutlinedButton.styleFrom(
+      foregroundColor: Colors.white,
+      side: BorderSide(color: Colors.white.withValues(alpha: 0.55)),
       minimumSize: const Size(0, 36),
       padding: const EdgeInsets.symmetric(horizontal: 10),
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -1085,11 +1117,11 @@ class _WalletCard extends StatelessWidget {
       key: const Key('home-wallet-card'),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: AppColors.gold.withValues(alpha: 0.28)),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.25)),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.3),
-            blurRadius: 18,
+            color: AppColors.gold.withValues(alpha: 0.24),
+            blurRadius: 20,
             offset: const Offset(0, 8),
           ),
         ],
@@ -1100,7 +1132,7 @@ class _WalletCard extends StatelessWidget {
           children: [
             const Positioned.fill(
               child: DecoratedBox(
-                decoration: BoxDecoration(gradient: AppColors.nightGradient),
+                decoration: BoxDecoration(gradient: AppColors.heroGradient),
               ),
             ),
             Positioned(
@@ -1109,7 +1141,7 @@ class _WalletCard extends StatelessWidget {
               bottom: -24,
               width: 150,
               child: Opacity(
-                opacity: 0.14,
+                opacity: 0.22,
                 child: Image.asset(
                   'assets/games/roulette.jpg',
                   fit: BoxFit.cover,
@@ -1125,11 +1157,11 @@ class _WalletCard extends StatelessWidget {
                     begin: Alignment.centerLeft,
                     end: Alignment.centerRight,
                     colors: [
-                      Color(0xFF171021),
-                      Color(0xE6171021),
-                      Color(0x33171021),
+                      Color(0xFF1040CC),
+                      Color(0xE61040CC),
+                      Color(0x261040CC),
                     ],
-                    stops: [0, 0.55, 1],
+                    stops: [0, 0.6, 1],
                   ),
                 ),
               ),
@@ -1154,7 +1186,7 @@ class _WalletCard extends StatelessWidget {
                         child: Text(
                           'SOLDE DISPONIBLE',
                           style: TextStyle(
-                            color: AppColors.muted,
+                            color: AppColors.heroMuted,
                             fontSize: 9.5,
                             fontWeight: FontWeight.w800,
                             letterSpacing: 1.2,
@@ -1171,7 +1203,7 @@ class _WalletCard extends StatelessWidget {
                           iconSize: 17,
                           icon: const Icon(
                             Icons.refresh_rounded,
-                            color: AppColors.muted,
+                            color: AppColors.heroMuted,
                           ),
                         ),
                       ),
@@ -1197,7 +1229,7 @@ class _WalletCard extends StatelessWidget {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
-                              color: AppColors.cream,
+                              color: Colors.white,
                               fontSize: 26,
                               fontWeight: FontWeight.w900,
                               letterSpacing: -1,
@@ -1208,7 +1240,7 @@ class _WalletCard extends StatelessWidget {
                         const Text(
                           'GNF',
                           style: TextStyle(
-                            color: AppColors.gold,
+                            color: AppColors.heroMuted,
                             fontSize: 11,
                             fontWeight: FontWeight.w800,
                             letterSpacing: 1,
@@ -1221,7 +1253,7 @@ class _WalletCard extends StatelessWidget {
                       padding: EdgeInsets.only(top: 2),
                       child: Text(
                         'Solde indisponible pour le moment',
-                        style: TextStyle(color: AppColors.red, fontSize: 11),
+                        style: TextStyle(color: Color(0xFFFFD5D5), fontSize: 11),
                       ),
                     ),
                   const SizedBox(height: 8),
@@ -1354,12 +1386,12 @@ class _TournamentBanner extends StatelessWidget {
                   width: 48,
                   height: 48,
                   decoration: BoxDecoration(
-                    color: const Color(0xFF21180A).withValues(alpha: 0.14),
+                    color: Colors.white.withValues(alpha: 0.16),
                     borderRadius: BorderRadius.circular(15),
                   ),
                   child: const Icon(
                     Icons.emoji_events_rounded,
-                    color: Color(0xFF21180A),
+                    color: AppColors.onPrimary,
                     size: 26,
                   ),
                 ),
@@ -1371,7 +1403,7 @@ class _TournamentBanner extends StatelessWidget {
                       Text(
                         'Tournois WinnerLife',
                         style: TextStyle(
-                          color: Color(0xFF21180A),
+                          color: AppColors.onPrimary,
                           fontSize: 16,
                           fontWeight: FontWeight.w900,
                           letterSpacing: -0.3,
@@ -1382,7 +1414,7 @@ class _TournamentBanner extends StatelessWidget {
                         'Échecs, roulette et machines à sous : inscriptions et '
                         'cagnotte en GNF.',
                         style: TextStyle(
-                          color: Color(0xB321180A),
+                          color: Colors.white70,
                           fontSize: 11.5,
                           height: 1.3,
                         ),
@@ -1393,7 +1425,7 @@ class _TournamentBanner extends StatelessWidget {
                 const SizedBox(width: 8),
                 const Icon(
                   Icons.arrow_forward_rounded,
-                  color: Color(0xFF21180A),
+                  color: AppColors.onPrimary,
                 ),
               ],
             ),

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../api_service.dart';
+import '../models/public_app_config.dart';
 import '../models/public_stats.dart';
 import '../routes.dart';
 import '../services/firebase_auth_client.dart';
@@ -77,11 +78,13 @@ class _AuthScreenState extends State<AuthScreen> {
   String? _firebaseError;
   String? _firebaseMessage;
   PublicStats? _stats;
+  PublicAppConfig _publicConfig = const PublicAppConfig();
 
   @override
   void initState() {
     super.initState();
     _loadStats();
+    _loadPublicConfig();
     if (widget.startInSignUp) _firebaseMode = _FirebaseMode.signUp;
     final override = widget.firebaseConfig;
     if (override != null) {
@@ -119,6 +122,21 @@ class _AuthScreenState extends State<AuthScreen> {
     final stats = PublicStats.fromResponse(response);
     if (stats == null) return;
     setState(() => _stats = stats);
+  }
+
+  /// Charge les réglages publics (preuve sociale) sans jamais bloquer le
+  /// formulaire ; en cas d'échec, les valeurs par défaut s'appliquent.
+  Future<void> _loadPublicConfig() async {
+    Map<String, dynamic> response;
+    try {
+      response = await ApiService.fetchPublicSettings();
+    } catch (_) {
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _publicConfig = PublicAppConfig.fromResponse(response);
+    });
   }
 
   Future<void> _loadConfig() async {
@@ -1012,7 +1030,7 @@ class _AuthScreenState extends State<AuthScreen> {
                           child: const Text(
                             'W',
                             style: TextStyle(
-                              color: Color(0xFF21180A),
+                              color: AppColors.onPrimary,
                               fontSize: 44,
                               fontWeight: FontWeight.w900,
                               letterSpacing: -2,
@@ -1144,9 +1162,14 @@ class _AuthScreenState extends State<AuthScreen> {
                           ],
                         ),
                       ),
-                      if (_stats case final stats? when stats.hasCommunity) ...[
+                      if (_stats case final stats?
+                          when stats.hasCommunity &&
+                              _publicConfig.communityEnabled) ...[
                         const SizedBox(height: 14),
-                        SocialProofBanner(stats: stats),
+                        SocialProofBanner(
+                          stats: stats,
+                          showWinners: _publicConfig.recentWinnersEnabled,
+                        ),
                       ],
                       const SizedBox(height: 18),
                       TextButton.icon(
@@ -1225,7 +1248,7 @@ class _ButtonSpinner extends StatelessWidget {
       width: 20,
       child: CircularProgressIndicator(
         strokeWidth: 2,
-        color: Color(0xFF21180A),
+        color: AppColors.onPrimary,
       ),
     );
   }

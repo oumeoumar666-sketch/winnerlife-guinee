@@ -8,6 +8,8 @@ class PublicAppConfig {
     this.maintenanceMessage = '',
     this.announcement = '',
     this.games = const <String, bool>{},
+    this.communityEnabled = true,
+    this.recentWinnersEnabled = true,
   });
 
   static const String defaultMaintenanceMessage =
@@ -39,6 +41,12 @@ class PublicAppConfig {
 
   /// Jeu activé ou non ; une clé absente est considérée active par défaut.
   final Map<String, bool> games;
+
+  /// Preuve sociale globale (compteurs communauté) affichée ou non.
+  final bool communityEnabled;
+
+  /// Fil des derniers gains affiché ou non (indépendant des compteurs).
+  final bool recentWinnersEnabled;
 
   bool isGameEnabled(String key) => games[key] ?? true;
 
@@ -76,6 +84,18 @@ class PublicAppConfig {
       maintenanceMessage: '${response['maintenanceMessage'] ?? ''}'.trim(),
       announcement: '${response['announcement'] ?? ''}'.trim(),
       games: Map<String, bool>.unmodifiable(games),
+      communityEnabled: _readFlag(response['communityEnabled']),
+      recentWinnersEnabled: _readFlag(response['recentWinnersEnabled']),
     );
+  }
+
+  /// Un réglage absent ou invalide reste actif : le serveur coupe de toute
+  /// façon les données correspondantes dans `/stats/public`.
+  static bool _readFlag(Object? value) {
+    if (value is bool) return value;
+    if (value == null) return true;
+    final text = value.toString().trim().toLowerCase();
+    if (text == 'false' || text == '0') return false;
+    return true;
   }
 }

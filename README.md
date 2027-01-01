@@ -62,10 +62,12 @@ Application Flutter de jeux multijoueur et de tournois en francs guinéens
   d'échecs se jouent dans le jeu Échecs ; aucun espace administrateur dans
   l'application joueur, la gestion reste dans le client séparé
   `StudioProjects/gestion` ;
-- interface « Nuit d'Or » : fond nocturne, accents dorés et treize univers
-  illustrés (roulette, échecs, Aviator, machine à sous, Mines, Plinko, Roue de
-  la fortune, Penalty Kick, Ligue WinnerLife, Loto / Tombola, Jackpot
-  progressif, Défis 1v1 et Concours de pronostics) ; l'accueil lit
+- interface bleu et blanc : fond clair bleuté, surfaces blanches et accents
+  bleus, treize univers illustrés (roulette, échecs, Aviator, machine à sous,
+  Mines, Plinko, Roue de la fortune, Penalty Kick, Ligue WinnerLife, Loto /
+  Tombola, Jackpot progressif, Défis 1v1 et Concours de pronostics) dont six
+  cartes utilisent les visuels fournis dans `assets/games/` (Jackpot, Mines,
+  Ligue virtuelle, Plinko, Roue, Penalty) ; l'accueil lit
   `/api/settings/public` et s'adapte aux décisions de Gestion WinnerLife :
   écran de maintenance avec message et bouton « Réessayer », bandeau
   d'annonce, jeux désactivés masqués (y compris les raccourcis et bandeaux
@@ -74,7 +76,16 @@ Application Flutter de jeux multijoueur et de tournois en francs guinéens
   lisent `/api/stats/public` (joueurs inscrits, paris, gains versés et derniers
   gains abrégés prénom + initiale). Aucun chiffre ni témoignage n'est inventé :
   chaque bloc disparaît quand les compteurs réels sont à zéro ou si l'API ne
-  répond pas.
+  répond pas. Gestion peut couper la communauté (`communityEnabled`) et les
+  derniers gains (`recentWinnersEnabled`) : l'application masque alors les
+  blocs correspondants, en plus du filtrage serveur.
+- publicités : Gestion diffuse des publicités (image optionnelle + texte).
+  L'application lit `GET /api/ads` et affiche une bannière compacte sur
+  l'accueil visiteur et l'accueil joueur, avec défilement horizontal s'il y en
+  a plusieurs. Rien n'est affiché si la liste est vide ou si l'API échoue ;
+  une image absente ou en erreur laisse la publicité en texte seul. Les images
+  sont toujours servies par le backend (`/ads/<id>/image`), jamais depuis une
+  URL externe.
 
 ## Structure de l'application
 
@@ -85,8 +96,9 @@ lib/
 ├── app_scroll_behavior.dart   # défilement souris/tactile (PC)
 ├── routes.dart                # noms de routes et arguments typés
 ├── api_service.dart           # client HTTP + session
-├── models/public_app_config.dart  # réglages publics (maintenance, annonce, jeux)
+├── models/public_app_config.dart  # réglages publics (maintenance, annonce, jeux, preuve sociale)
 ├── models/public_stats.dart       # statistiques publiques réelles (preuve sociale)
+├── models/ad.dart                 # publicités actives (image relative + texte)
 ├── socket_service.dart        # client temps réel
 ├── services/
 │   ├── session_service.dart   # persistance locale de la session
@@ -113,8 +125,9 @@ lib/
 ├── challenges/                # défis 1v1 P2P sur échecs (mise, acceptation, partie)
 ├── pronostics/                # concours de pronostics football (liste, bulletin 1/X/2, classement)
 ├── football/                  # paris sportifs : liste, fiche match, modèles
-├── theme/app_theme.dart       # palette « Nuit d'Or » et thème Material 3
-├── widgets/                   # cartes d'univers, preuve sociale, dialogues, badges
+├── theme/app_theme.dart       # palette bleu et blanc et thème Material 3
+├── widgets/                   # cartes d'univers, preuve sociale, bannière publicitaire, dialogues
+├── assets/games/              # six visuels fournis (jackpot, mines, virtual, plinko, wheel, penalty)
 └── utils/formatters.dart      # montants, dates et libellés
 ```
 

@@ -9,10 +9,10 @@ import '../utils/formatters.dart';
 /// nombre ni gagnant n'est fabriqué côté application.
 
 const List<List<Color>> _avatarGradients = [
-  [Color(0xFFF6DF9B), Color(0xFFC9972E)],
-  [Color(0xFFA98BFF), Color(0xFF6B46E5)],
-  [Color(0xFF6EF0BC), Color(0xFF22A878)],
-  [Color(0xFFFF9A8A), Color(0xFFE25555)],
+  [Color(0xFFA8C8FF), Color(0xFF4C86FF)],
+  [Color(0xFFB3BFFF), Color(0xFF5B6CFF)],
+  [Color(0xFF8FE3C4), Color(0xFF22A878)],
+  [Color(0xFFFFB3AB), Color(0xFFE25555)],
 ];
 
 String winnerInitials(String name) {
@@ -175,9 +175,9 @@ class _StatTile extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
       decoration: BoxDecoration(
-        color: Colors.black.withValues(alpha: 0.24),
+        color: Colors.white.withValues(alpha: 0.78),
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.06)),
+        border: Border.all(color: AppColors.border),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -250,15 +250,15 @@ class CommunityHighlights extends StatelessWidget {
         gradient: const LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [Color(0xFF2B1C40), Color(0xFF171120)],
+          colors: [Color(0xFFE3EEFF), Color(0xFFFFFFFF)],
         ),
         borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: AppColors.gold.withValues(alpha: 0.26)),
+        border: Border.all(color: AppColors.gold.withValues(alpha: 0.22)),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.35),
+            color: AppColors.gold.withValues(alpha: 0.14),
             blurRadius: 24,
-            offset: const Offset(0, 12),
+            offset: const Offset(0, 10),
           ),
         ],
       ),
@@ -471,9 +471,16 @@ class WinnersFeedCard extends StatelessWidget {
 
 /// Bandeau compact de preuve sociale pour l'écran de connexion / inscription.
 class SocialProofBanner extends StatelessWidget {
-  const SocialProofBanner({super.key, required this.stats});
+  const SocialProofBanner({
+    super.key,
+    required this.stats,
+    this.showWinners = true,
+  });
 
   final PublicStats stats;
+
+  /// Masque les visages des gagnants quand les derniers gains sont coupés.
+  final bool showWinners;
 
   String get _activityLine {
     final parts = <String>[];
@@ -496,15 +503,17 @@ class SocialProofBanner extends StatelessWidget {
         gradient: const LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [Color(0xFF281A3C), Color(0xFF191225)],
+          colors: [Color(0xFFE3EEFF), Color(0xFFFFFFFF)],
         ),
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: AppColors.gold.withValues(alpha: 0.24)),
+        border: Border.all(color: AppColors.gold.withValues(alpha: 0.22)),
       ),
       child: Row(
         children: [
           WinnerAvatarStack(
-            winners: stats.recentWinners,
+            winners: showWinners
+                ? stats.recentWinners
+                : const <PublicWinner>[],
             size: 34,
             maxVisible: 3,
           ),
@@ -565,9 +574,9 @@ class TrustChipsRow extends StatelessWidget {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
             decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: 0.22),
+              color: Colors.white.withValues(alpha: 0.78),
               borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: Colors.white.withValues(alpha: 0.09)),
+              border: Border.all(color: AppColors.border),
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,

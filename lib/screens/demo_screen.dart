@@ -5,11 +5,13 @@ import '../api_service.dart';
 import '../football/competition_identity.dart';
 import '../football/football_logic.dart';
 import '../football/football_style.dart';
+import '../models/ad.dart';
 import '../models/public_app_config.dart';
 import '../models/public_stats.dart';
 import '../routes.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
+import '../widgets/ad_banner.dart';
 import '../widgets/community_proof.dart';
 import '../widgets/game_art.dart';
 import '../widgets/game_hero_card.dart';
@@ -40,6 +42,7 @@ class _DemoScreenState extends State<DemoScreen> {
   bool _matchesLoaded = false;
   String? _matchesError;
   PublicStats? _stats;
+  List<Ad> _ads = const <Ad>[];
 
   @override
   void initState() {
@@ -48,7 +51,7 @@ class _DemoScreenState extends State<DemoScreen> {
   }
 
   Future<void> _loadAll() async {
-    await Future.wait([_loadConfig(), _loadStats()]);
+    await Future.wait([_loadConfig(), _loadStats(), _loadAds()]);
     if (!mounted) return;
     if (_config.maintenanceEnabled) return;
     if (_config.isGameEnabled('football')) {
@@ -77,6 +80,21 @@ class _DemoScreenState extends State<DemoScreen> {
     if (!mounted) return;
     setState(() {
       _stats = PublicStats.fromResponse(response);
+    });
+  }
+
+  /// Charge les publicités actives ; en cas d'échec ou de liste vide, rien
+  /// n'est affiché.
+  Future<void> _loadAds() async {
+    Map<String, dynamic> response;
+    try {
+      response = await ApiService.fetchAds();
+    } catch (_) {
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _ads = Ad.listFromResponse(response);
     });
   }
 
@@ -272,10 +290,11 @@ class _DemoScreenState extends State<DemoScreen> {
     final footballEnabled = _config.isGameEnabled('football');
     return [
       _DemoHero(onSignUp: () => _openAuth(signUp: true)),
-      if (_stats case final stats? when stats.hasCommunity) ...[
+      if (_stats case final stats?
+          when stats.hasCommunity && _config.communityEnabled) ...[
         const SizedBox(height: 14),
         CommunityHighlights(stats: stats),
-        if (stats.recentWinners.isNotEmpty) ...[
+        if (_config.recentWinnersEnabled && stats.recentWinners.isNotEmpty) ...[
           const SizedBox(height: 12),
           WinnersFeedCard(stats: stats, maxWinners: 3),
         ],
@@ -293,6 +312,10 @@ class _DemoScreenState extends State<DemoScreen> {
               'MTN MoMo.',
         ),
       ),
+      if (_ads.isNotEmpty) ...[
+        const SizedBox(height: 14),
+        AdBanner(ads: _ads),
+      ],
       if (footballEnabled) ...[
         const SizedBox(height: 22),
         _buildMatchesSection(),
@@ -536,7 +559,7 @@ class _BrandMark extends StatelessWidget {
       child: Text(
         'W',
         style: TextStyle(
-          color: const Color(0xFF21180A),
+          color: AppColors.onPrimary,
           fontSize: size * 0.58,
           fontWeight: FontWeight.w900,
           letterSpacing: -1,
@@ -580,7 +603,7 @@ class _HeaderAuthButton extends StatelessWidget {
           child: Text(
             label,
             style: TextStyle(
-              color: filled ? const Color(0xFF21180A) : AppColors.cream,
+              color: filled ? AppColors.onPrimary : AppColors.cream,
               fontSize: 12,
               fontWeight: FontWeight.w800,
               height: 1.1,
@@ -692,6 +715,8 @@ class _DemoWalletCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final compactFilled = FilledButton.styleFrom(
+      backgroundColor: Colors.white,
+      foregroundColor: AppColors.goldDeep,
       minimumSize: const Size(0, 36),
       padding: const EdgeInsets.symmetric(horizontal: 10),
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -699,6 +724,8 @@ class _DemoWalletCard extends StatelessWidget {
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
     );
     final compactOutlined = OutlinedButton.styleFrom(
+      foregroundColor: Colors.white,
+      side: BorderSide(color: Colors.white.withValues(alpha: 0.55)),
       minimumSize: const Size(0, 36),
       padding: const EdgeInsets.symmetric(horizontal: 10),
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -709,12 +736,12 @@ class _DemoWalletCard extends StatelessWidget {
       key: const Key('demo-wallet-card'),
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
       decoration: BoxDecoration(
-        gradient: AppColors.nightGradient,
+        gradient: AppColors.heroGradient,
         borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: AppColors.gold.withValues(alpha: 0.26)),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.25)),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.3),
+            color: AppColors.gold.withValues(alpha: 0.24),
             blurRadius: 18,
             offset: const Offset(0, 8),
           ),
@@ -727,7 +754,7 @@ class _DemoWalletCard extends StatelessWidget {
             children: [
               Icon(
                 Icons.account_balance_wallet_outlined,
-                color: AppColors.gold,
+                color: AppColors.heroMuted,
                 size: 15,
               ),
               SizedBox(width: 6),
@@ -735,7 +762,7 @@ class _DemoWalletCard extends StatelessWidget {
                 child: Text(
                   'PORTEFEUILLE DÉMO',
                   style: TextStyle(
-                    color: AppColors.muted,
+                    color: AppColors.heroMuted,
                     fontSize: 9.5,
                     fontWeight: FontWeight.w800,
                     letterSpacing: 1.2,
@@ -745,7 +772,7 @@ class _DemoWalletCard extends StatelessWidget {
               Text(
                 'SOLDE FICTIF',
                 style: TextStyle(
-                  color: AppColors.gold,
+                  color: Colors.white,
                   fontSize: 9,
                   fontWeight: FontWeight.w800,
                   letterSpacing: 0.8,
@@ -764,7 +791,7 @@ class _DemoWalletCard extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
-                    color: AppColors.cream,
+                    color: Colors.white,
                     fontSize: 26,
                     fontWeight: FontWeight.w900,
                     letterSpacing: -1,
@@ -775,7 +802,7 @@ class _DemoWalletCard extends StatelessWidget {
               const Text(
                 'GNF',
                 style: TextStyle(
-                  color: AppColors.gold,
+                  color: AppColors.heroMuted,
                   fontSize: 11,
                   fontWeight: FontWeight.w800,
                   letterSpacing: 0.8,
