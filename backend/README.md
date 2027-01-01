@@ -60,15 +60,39 @@ football et parties d'échecs arbitrées côté serveur.
   idempotence des paris, des règlements et des annulations, remboursement des
   mises en attente, journal comptable `football_bet` et audit des opérations
   administrateur ;
+- **défis 1v1 P2P sur échecs** (`src/challenges.js`) : un joueur crée un défi
+  public avec une mise de 100 à 500 000 GNF (débitée et mise sous séquestre,
+  `challenge_escrow`) ; le premier adversaire qui accepte voit sa mise débitée
+  et le serveur crée la partie d'échecs (créateur = blancs, adversaire = noirs,
+  `gameId` imposé). À la fin de la partie (hook `games.subscribe('finished')`),
+  le vainqueur reçoit la cagnotte moins la commission (`challenge_payout`,
+  500 bps par défaut via `CHALLENGE_COMMISSION_BPS`, plafonnée à 2000), une
+  nulle rembourse les deux mises et un défi non accepté expire au bout de 24 h
+  ou peut être annulé par son créateur (`challenge_refund`). Les clés
+  d'idempotence sont déterministes (`challenge_refund:<id>:<userId>`,
+  `challenge_payout:<id>:<winnerId>`).
+- **concours de pronostics football** (`src/pronostics.js`) : l'administrateur
+  compose un concours de 1 à 20 matchs de football ouverts devant débuter après
+  la clôture, avec frais d'entrée (0 à 100 000 GNF) et dotation (0 à
+  100 000 000 GNF). Les joueurs déposent un bulletin 1/X/2 avant la clôture
+  (`pronostic_entry`, idempotence obligatoire). Après clôture et règlement de
+  tous les matchs du concours, le serveur attribue 3 points par pronostic
+  exact, départage les ex æquo par le bulletin le plus ancien puis l'identifiant
+  du joueur, ignore les matchs annulés et répartit la dotation (`pronostic_prize`) :
+  100 % pour un joueur, 60/40 pour deux, 50/30/20 pour trois et plus (le reste
+  revient au premier). L'annulation rembourse les frais (`pronostic_refund`).
+  Le classement des autres joueurs n'est exposé qu'une fois le concours réglé.
 - **pilotage de l'application joueur** : réglages globaux dans la table
   `app_settings` (ligne unique `default`) : maintenance avec message
-  personnalisé, annonce d'accueil et activation individuelle des treize jeux
+  personnalisé, annonce d'accueil et activation individuelle des quinze jeux
   (`chess`, `roulette`, `slots`, `aviator`, `football`, `tournaments`, `mines`,
-  `plinko`, `wheel`, `penalty`, `virtual`, `loto`, `jackpot`). En
+  `plinko`, `wheel`, `penalty`, `virtual`, `loto`, `jackpot`, `challenges`,
+  `pronostics`). En
   maintenance, toutes les routes répondent `503 maintenance` sauf les routes
   publiques de configuration (`/api/auth/config`, `/api/settings/public`,
   `/api/stats/public`, `/api/payments/config`, `/api/football/config`,
-  `/api/casino/config`, `/api/casino/jackpot`, `/api/casino/loto/state`), la
+  `/api/casino/config`, `/api/casino/jackpot`, `/api/casino/loto/state`,
+  `/api/challenges/config`, `/api/pronostics/config`, `/api/pronostics`), la
   santé (`GET /api/health`) et l'administration (`/api/admin/...`). Un jeu
   désactivé refuse les prises de jeu concernées par `403 game_disabled`
   (roulette, slots, Aviator à la prise de pari uniquement, Mines à l'ouverture
@@ -76,7 +100,8 @@ football et parties d'échecs arbitrées côté serveur.
   restent autorisés —, Plinko, Roue de la fortune, Penalty Kick, Ligue
   virtuelle à la prise de pari, Loto à l'achat de ticket, Jackpot pour
   l'alimentation et le tirage lors des mises éligibles — les gains déjà
-  acquis restent versés —, football, tournois, échecs) ;
+  acquis restent versés —, football, tournois, échecs, défis 1v1 à la
+  création et à l'acceptation, pronostics au dépôt d'un bulletin) ;
 
 **Pas encore fait — à traiter avant d'encaisser de l'argent réel :**
 
@@ -318,6 +343,8 @@ de liaison e-mail) est refusé côté serveur avec `429 too_many_requests`.
 | `WEB_APP_DIR` | Dossier du build Flutter web servi à la racine (défaut : `backend/public`). |
 | `PORT` | Port d'écoute (Render le fournit automatiquement). |
 | `MOVE_TIME_MS` | Temps par coup, en millisecondes (défaut 60000). |
+| `CHALLENGE_COMMISSION_BPS` | Commission des défis 1v1 en points de base (défaut `500` = 5 %, plafonnée à 2000 = 20 %). |
+| `SIGNUP_BONUS_GNF` | Bonus d'inscription en GNF (5 000 par défaut en production, 0 hors production ; `0` pour désactiver). |
 | `DISCONNECT_GRACE_MS` | Délai avant forfait après coupure (défaut 30000). |
 | `KYC_REQUIRED` | `1` force la vérification KYC avant tout retrait ; `0` la désactive. Par défaut : activé si `NODE_ENV=production`. |
 | `ORANGE_MERCHANT_NUMBER` | Numéro marchand Orange Money utilisé dans le code USSD (défaut : `610828649`). |
@@ -526,6 +553,25 @@ Idempotence : en-tête `Idempotency-Key: <chaîne unique par action>`.
 | `POST` | `/api/football/bets` | Pari football simple : `{ matchId, market, selection, amountGNF }` + `Idempotency-Key`. |
 | `POST` | `/api/football/combos` | Pari combiné : `{ selections: [{ matchId, market, selection }], amountGNF }` (2 à 8 sélections, matchs distincts) + `Idempotency-Key`. |
 | `GET` | `/api/football/bets/mine` | Paris du joueur connecté (simples et combinés, chaque combiné avec ses `legs`) et solde à jour. |
+| `GET` | `/api/challenges/config` | Configuration publique des défis 1v1 : bornes de mise (100 à 500 000 GNF), temps par coup, TTL d'ouverture (24 h), commission et exemple chiffré. |
+| `GET` | `/api/challenges` | Défis : `config`, `open` (défis des autres joueurs), `mine` et `balanceGNF` (jeton joueur). |
+| `GET` | `/api/challenges/:id` | Détail d'un défi (jeton joueur). |
+| `POST` | `/api/challenges` | Crée un défi : `{ stakeGNF, perMoveMs? }` + `Idempotency-Key` ; débite et séquestre la mise du créateur. |
+| `POST` | `/api/challenges/:id/accept` | Accepte un défi ouvert : `{ }` + `Idempotency-Key` ; débite la mise de l'adversaire et renvoie `gameId` et `game`. |
+| `POST` | `/api/challenges/:id/cancel` | Annule un défi encore ouvert (créateur uniquement) et rembourse sa mise. |
+| `GET` | `/api/pronostics/config` | Configuration publique des pronostics : nombre de matchs, frais maximum, points par exact, barème de répartition. |
+| `GET` | `/api/pronostics` | Concours publiés (`status`, `limit`) : frais, dotation, clôture et matchs. |
+| `GET` | `/api/pronostics/mine` | Bulletins du joueur connecté (statut et titre du concours) et solde. |
+| `GET` | `/api/pronostics/:id` | Détail d'un concours, bulletin du joueur (jeton optionnel) et classement uniquement si le concours est réglé. |
+| `POST` | `/api/pronostics/:id/entries` | Dépose un bulletin : `{ predictions: { matchId: "home" \| "draw" \| "away" } }` + `Idempotency-Key`. |
+| `GET` | `/api/admin/challenges` | Supervision des défis (`status`, `limit`, jeton admin), lecture seule. |
+| `GET` | `/api/admin/challenges/:id` | Détail d'un défi (jeton admin). |
+| `GET` | `/api/admin/pronostics` | Liste des concours de pronostics (`status`, `limit`, jeton admin). |
+| `POST` | `/api/admin/pronostics` | Crée un concours : `{ title, description?, entryFeeGnf, prizePoolGnf, closesAt, matchIds }` ; audit `pronostic.create`. |
+| `GET` | `/api/admin/pronostics/:id` | Détail d'un concours avec tous les bulletins (téléphone, points, rang, gain, transactions). |
+| `POST` | `/api/admin/pronostics/:id/close` | Clôture les bulletins, idempotent (`duplicated: true`) ; audit `pronostic.close`. |
+| `POST` | `/api/admin/pronostics/:id/settle` | Règle le concours (matchs réglés/annulés requis) et verse la dotation ; audit `pronostic.settle`. |
+| `POST` | `/api/admin/pronostics/:id/cancel` | Annule le concours et rembourse les frais d'entrée ; audit `pronostic.cancel`. |
 | `GET` | `/api/admin/football/matches` | Liste administrateur des matchs (jeton admin), y compris les matchs réglés sortis de la liste publique après 24 h. |
 | `POST` | `/api/admin/football/matches` | Crée un match et ses marchés/cotes (jeton admin). |
 | `POST` | `/api/admin/football/matches/import` | Import idempotent d'un match IA par `(source, externalId)` ; accepte un état `live` (paris fermés, marchés désactivés). Jeton admin. |
@@ -841,6 +887,8 @@ paiement, décision KYC, consultation d'une pièce d'identité, blocage ou
 déblocage de joueur, ajustement de solde, révocation de sessions,
 création/modification/clôture/annulation de tournoi,
 création/modification/clôture/règlement/annulation de match de football,
+création/clôture/règlement/annulation de concours de pronostics
+(`pronostic.create|close|settle|cancel`),
 import et suivi en direct d'un match par l'IA, commandes de l'IA autonome
 (`ai.config.update`, `ai.pause`, `ai.resume`, `ai.run`, cible `ai_service`,
 identifiant `autonomous`), modification des réglages globaux de

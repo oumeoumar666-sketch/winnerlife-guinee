@@ -24,6 +24,8 @@ const promo = require('./promo');
 const jackpot = require('./jackpot');
 const loto = require('./loto');
 const virtualLeague = require('./virtual_league');
+const challenges = require('./challenges');
+const pronostics = require('./pronostics');
 
 const PHONE_RE = /^\+?[0-9]{6,20}$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -221,6 +223,8 @@ const APP_GAME_KEYS = Object.freeze([
   'jackpot',
   'football',
   'tournaments',
+  'challenges',
+  'pronostics',
 ]);
 
 const DEFAULT_MAINTENANCE_MESSAGE =
@@ -614,10 +618,15 @@ class MemoryStore {
     clock = () => Date.now(),
     requireKyc = false,
     jackpotRoll = null,
+    challengeCommissionBps = null,
   } = {}) {
     this.clock = clock;
     this.requireKyc = requireKyc;
     this.jackpotRoll = jackpotRoll;
+    this.challengeCommissionBps =
+      challengeCommissionBps === null || challengeCommissionBps === undefined
+        ? challenges.resolveCommissionBps()
+        : challenges.resolveCommissionBps(challengeCommissionBps);
     this.users = new Map();
     this.usersByPhone = new Map();
     this.usersByEmail = new Map();
@@ -649,6 +658,10 @@ class MemoryStore {
     this.promoRedemptions = new Map();
     this.tournaments = new Map();
     this.entries = new Map();
+    this.challenges = new Map();
+    this.pronosticContests = new Map();
+    this.pronosticContestMatches = new Map();
+    this.pronosticEntries = new Map();
     this.games = new Map();
     this.kycSubmissions = new Map();
     this.loginCodes = new Map();
@@ -3750,6 +3763,962 @@ class MemoryStore {
     return this.getTournament(tournamentId);
   }
 
+  // --- Défis 1v1 P2P (Lot 3) ---------------------------------------------
+
+  getChallengeConfig() {
+    return challenges.publicConfig({ commissionBps: this.challengeCommissionBps });
+  }
+
+  _memoryRecordTransaction({
+    userId,
+    kind,
+    amountGNF,
+    reference = null,
+    idempotencyKey = null,
+    now = new Date(this.clock()),
+  }) {
+    const transaction = {
+      id: newId('tx'),
+      userId,
+      kind,
+      amountGNF,
+      status: 'completed',
+      operator: null,
+      phoneNumber: null,
+      reference,
+      idempotencyKey,
+      createdAt: now,
+      settledAt: now,
+    };
+    this.transactions.set(transaction.id, transaction);
+    return transaction;
+  }
+
+  _challengeView(challenge) {
+    if (!challenge) return null;
+    const nameOf = (id) =>
+      id ? this.users.get(id)?.displayName ?? 'Joueur' : null;
+    return {
+      ...challenge,
+      creatorName: nameOf(challenge.creatorId),
+      opponentName: nameOf(challenge.opponentId),
+      winnerName: nameOf(challenge.winnerId),
+    };
+  }
+
+  /** Rembourse la mise d'un joueur pour un défi (clé déterministe). */
+  _refundChallengeStake(challenge, userId, now) {
+    const key = `challenge_refund:${challenge.id}:${userId}`;
+    const existing = this._findTransactionByKey(userId, key);
+    if (existing) return { transaction: existing, duplicated: true };
+    const transaction = this._memoryRecordTransaction({
+      userId,
+      kind: 'challenge_refund',
+      amountGNF: challenge.stakeGNF,
+      reference: challenge.id,
+      idempotencyKey: key,
+      now,
+    });
+    this.wallets.set(userId, (this.wallets.get(userId) ?? 0) + challenge.stakeGNF);
+    return { transaction, duplicated: false };
+  }
+
+  async createChallenge({ creatorId, stakeGNF, perMoveMs, idempotencyKey }) {
+    this._requireUser(creatorId);
+    const key = normalizeIdempotencyKey(idempotencyKey);
+    const stake = challenges.validateStakeGNF(stakeGNF);
+    const moveTime = challenges.validatePerMoveMs(perMoveMs);
+
+    const duplicate = this._findTransactionByKey(creatorId, key);
+    if (duplicate) {
+      const existing =
+        duplicate.kind === 'challenge_escrow' && duplicate.reference
+          ? this.challenges.get(duplicate.reference)
+          : null;
+      if (
+        !existing ||
+        existing.creatorId !== creatorId ||
+        existing.createdTxId !== duplicate.id
+      ) {
+        throw new ApiError(
+          'idempotency_conflict',
+          'Cette clé d’idempotence a déjà été utilisée pour une autre opération',
+          409,
+        );
+      }
+      return {
+        challenge: this._challengeView(existing),
+        transaction: duplicate,
+        balanceGNF: this.wallets.get(creatorId) ?? 0,
+        duplicated: true,
+      };
+    }
+
+    const balance = this.wallets.get(creatorId) ?? 0;
+    if (balance < stake) {
+      throw new ApiError(
+        'insufficient_funds',
+        `Solde insuffisant (${stake} GNF requis)`,
+      );
+    }
+    const now = new Date(this.clock());
+    const id = newId('challenge');
+    const transaction = this._memoryRecordTransaction({
+      userId: creatorId,
+      kind: 'challenge_escrow',
+      amountGNF: -stake,
+      reference: id,
+      idempotencyKey: key,
+      now,
+    });
+    this.wallets.set(creatorId, balance - stake);
+    const challenge = {
+      id,
+      creatorId,
+      opponentId: null,
+      stakeGNF: stake,
+      perMoveMs: moveTime,
+      commissionBps: this.challengeCommissionBps,
+      status: 'open',
+      gameId: null,
+      winnerId: null,
+      result: null,
+      payoutGNF: 0,
+      commissionGNF: 0,
+      createdTxId: transaction.id,
+      acceptTxId: null,
+      payoutTxId: null,
+      createdAt: now,
+      acceptedAt: null,
+      finishedAt: null,
+      expiresAt: challenges.openExpiresAt(now.getTime()),
+    };
+    this.challenges.set(id, challenge);
+    return {
+      challenge: this._challengeView(challenge),
+      transaction,
+      balanceGNF: this.wallets.get(creatorId) ?? 0,
+      duplicated: false,
+    };
+  }
+
+  async getChallenge(challengeId) {
+    await this.expireOpenChallenges();
+    const challenge = this.challenges.get(String(challengeId ?? ''));
+    if (!challenge) throw new ApiError('challenge_not_found', 'Défi inconnu', 404);
+    return this._challengeView(challenge);
+  }
+
+  async listOpenChallenges({ excludeUserId = null, limit = 50 } = {}) {
+    await this.expireOpenChallenges();
+    return [...this.challenges.values()]
+      .filter(
+        (challenge) =>
+          challenge.status === 'open' && challenge.creatorId !== excludeUserId,
+      )
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, clampLimit(limit, 50, 100))
+      .map((challenge) => this._challengeView(challenge));
+  }
+
+  async listUserChallenges(userId, { limit = 50 } = {}) {
+    await this.expireOpenChallenges();
+    return [...this.challenges.values()]
+      .filter(
+        (challenge) =>
+          challenge.creatorId === userId || challenge.opponentId === userId,
+      )
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, clampLimit(limit, 50, 100))
+      .map((challenge) => this._challengeView(challenge));
+  }
+
+  async listAllChallenges({ status = null, limit = 100 } = {}) {
+    await this.expireOpenChallenges();
+    const filter = status && status !== 'all' ? String(status) : null;
+    if (filter && !challenges.CHALLENGE_STATUSES.includes(filter)) {
+      throw new ApiError('invalid_status', 'Filtre de statut inconnu');
+    }
+    return [...this.challenges.values()]
+      .filter((challenge) => !filter || challenge.status === filter)
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, clampLimit(limit, 100, 500))
+      .map((challenge) => this._challengeView(challenge));
+  }
+
+  async listChallengesByStatus(status) {
+    return [...this.challenges.values()]
+      .filter((challenge) => challenge.status === status)
+      .map((challenge) => this._challengeView(challenge));
+  }
+
+  async acceptChallenge({ challengeId, userId, idempotencyKey }) {
+    this._requireUser(userId);
+    const key = normalizeIdempotencyKey(idempotencyKey);
+    const id = String(challengeId ?? '');
+    const duplicate = this._findTransactionByKey(userId, key);
+    if (duplicate) {
+      if (duplicate.kind !== 'challenge_escrow' || duplicate.reference !== id) {
+        throw new ApiError(
+          'idempotency_conflict',
+          'Cette clé d’idempotence a déjà été utilisée pour une autre opération',
+          409,
+        );
+      }
+      const existing = this.challenges.get(id);
+      if (!existing || existing.acceptTxId !== duplicate.id) {
+        throw new ApiError(
+          'idempotency_conflict',
+          'Cette clé d’idempotence a déjà été utilisée pour une autre opération',
+          409,
+        );
+      }
+      if (existing.status === 'cancelled' || existing.status === 'expired') {
+        throw new ApiError('challenge_cancelled', 'Ce défi a été annulé', 409);
+      }
+      return {
+        challenge: this._challengeView(existing),
+        transaction: duplicate,
+        balanceGNF: this.wallets.get(userId) ?? 0,
+        duplicated: true,
+      };
+    }
+
+    const challenge = this.challenges.get(id);
+    if (!challenge) throw new ApiError('challenge_not_found', 'Défi inconnu', 404);
+    if (challenge.creatorId === userId) {
+      throw new ApiError(
+        'cannot_accept_own_challenge',
+        'Vous ne pouvez pas accepter votre propre défi',
+        409,
+      );
+    }
+    if (challenge.status === 'open' && challenges.isExpired(challenge, this.clock())) {
+      await this.expireOpenChallenges();
+      throw new ApiError('challenge_expired', 'Ce défi a expiré', 409);
+    }
+    if (challenge.status !== 'open') {
+      throw new ApiError('challenge_not_open', 'Ce défi n’est plus ouvert', 409);
+    }
+    const balance = this.wallets.get(userId) ?? 0;
+    if (balance < challenge.stakeGNF) {
+      throw new ApiError(
+        'insufficient_funds',
+        `Solde insuffisant (${challenge.stakeGNF} GNF requis)`,
+      );
+    }
+    const now = new Date(this.clock());
+    const transaction = this._memoryRecordTransaction({
+      userId,
+      kind: 'challenge_escrow',
+      amountGNF: -challenge.stakeGNF,
+      reference: challenge.id,
+      idempotencyKey: key,
+      now,
+    });
+    this.wallets.set(userId, balance - challenge.stakeGNF);
+    challenge.opponentId = userId;
+    challenge.status = 'playing';
+    challenge.acceptedAt = now;
+    challenge.acceptTxId = transaction.id;
+    challenge.gameId = newId('game');
+    return {
+      challenge: this._challengeView(challenge),
+      transaction,
+      balanceGNF: this.wallets.get(userId) ?? 0,
+      duplicated: false,
+    };
+  }
+
+  async cancelChallenge({ challengeId, userId }) {
+    this._requireUser(userId);
+    const challenge = this.challenges.get(String(challengeId ?? ''));
+    if (!challenge) throw new ApiError('challenge_not_found', 'Défi inconnu', 404);
+    if (challenge.creatorId !== userId) {
+      throw new ApiError(
+        'forbidden',
+        'Seul le créateur peut annuler ce défi',
+        403,
+      );
+    }
+    if (challenge.status === 'open' && challenges.isExpired(challenge, this.clock())) {
+      await this.expireOpenChallenges();
+      throw new ApiError('challenge_expired', 'Ce défi a expiré', 409);
+    }
+    if (challenge.status !== 'open') {
+      throw new ApiError('challenge_not_open', 'Ce défi n’est plus ouvert', 409);
+    }
+    const now = new Date(this.clock());
+    const { transaction } = this._refundChallengeStake(
+      challenge,
+      userId,
+      now,
+    );
+    challenge.status = 'cancelled';
+    challenge.result = 'cancelled';
+    challenge.finishedAt = now;
+    challenge.payoutGNF = challenge.stakeGNF;
+    challenge.payoutTxId = transaction.id;
+    return {
+      challenge: this._challengeView(challenge),
+      transaction,
+      refundedGNF: challenge.stakeGNF,
+      balanceGNF: this.wallets.get(userId) ?? 0,
+    };
+  }
+
+  async expireOpenChallenges({ now = this.clock() } = {}) {
+    const at = new Date(now);
+    let expired = 0;
+    let refundedGNF = 0;
+    for (const challenge of this.challenges.values()) {
+      if (challenge.status !== 'open') continue;
+      if (!challenges.isExpired(challenge, at.getTime())) continue;
+      const { transaction, duplicated } = this._refundChallengeStake(
+        challenge,
+        challenge.creatorId,
+        at,
+      );
+      challenge.status = 'expired';
+      challenge.result = 'expired';
+      challenge.finishedAt = at;
+      challenge.payoutGNF = challenge.stakeGNF;
+      challenge.payoutTxId = transaction.id;
+      expired += 1;
+      if (!duplicated) refundedGNF += challenge.stakeGNF;
+    }
+    return { expired, refundedGNF };
+  }
+
+  /** Compensation : la partie n'a pas pu démarrer, les deux mises sont rendues. */
+  async refundAcceptedChallenge({ challengeId, gameId = null } = {}) {
+    const challenge = this.challenges.get(String(challengeId ?? ''));
+    if (!challenge) throw new ApiError('challenge_not_found', 'Défi inconnu', 404);
+    if (gameId && challenge.gameId && challenge.gameId !== gameId) {
+      throw new ApiError(
+        'challenge_game_mismatch',
+        'Partie inattendue pour ce défi',
+        409,
+      );
+    }
+    if (challenge.status !== 'playing') {
+      return {
+        challenge: this._challengeView(challenge),
+        refunds: [],
+        refundedGNF: 0,
+        duplicated: true,
+      };
+    }
+    const now = new Date(this.clock());
+    const refunds = [];
+    for (const playerId of [challenge.creatorId, challenge.opponentId]) {
+      if (!playerId) continue;
+      const { transaction, duplicated } = this._refundChallengeStake(
+        challenge,
+        playerId,
+        now,
+      );
+      if (!duplicated) {
+        refunds.push({
+          userId: playerId,
+          amountGNF: challenge.stakeGNF,
+          transactionId: transaction.id,
+        });
+      }
+    }
+    const refundedGNF = refunds.reduce((sum, item) => sum + item.amountGNF, 0);
+    challenge.status = 'cancelled';
+    challenge.result = 'cancelled';
+    challenge.finishedAt = now;
+    challenge.payoutGNF = refundedGNF;
+    challenge.payoutTxId = refunds[0]?.transactionId ?? null;
+    return {
+      challenge: this._challengeView(challenge),
+      refunds,
+      refundedGNF,
+      duplicated: false,
+    };
+  }
+
+  /**
+   * Règle un défi à la fin de sa partie d'échecs. Idempotent : rejouer le
+   * même résultat ne crédite jamais deux fois. Renvoie `null` si la partie
+   * n'est pas un défi (partie amicale).
+   */
+  async settleChallengeByGame({ gameId, result } = {}) {
+    const id = String(gameId ?? '');
+    let challenge = null;
+    for (const item of this.challenges.values()) {
+      if (item.gameId === id) {
+        challenge = item;
+        break;
+      }
+    }
+    if (!challenge) return null;
+    if (challenge.status === 'finished') {
+      return {
+        challenge: this._challengeView(challenge),
+        transaction: challenge.payoutTxId
+          ? this.transactions.get(challenge.payoutTxId) ?? null
+          : null,
+        refunds: [],
+        duplicated: true,
+      };
+    }
+    if (challenge.status !== 'playing') {
+      return {
+        challenge: this._challengeView(challenge),
+        transaction: null,
+        refunds: [],
+        duplicated: true,
+      };
+    }
+    const now = new Date(this.clock());
+    const outcome = challenges.resultForGame(result, challenge);
+    if (outcome.result === 'draw') {
+      const refunds = [];
+      let firstTransaction = null;
+      for (const playerId of [challenge.creatorId, challenge.opponentId]) {
+        if (!playerId) continue;
+        const { transaction, duplicated } = this._refundChallengeStake(
+          challenge,
+          playerId,
+          now,
+        );
+        if (!firstTransaction) firstTransaction = transaction;
+        if (!duplicated) {
+          refunds.push({
+            userId: playerId,
+            amountGNF: challenge.stakeGNF,
+            transactionId: transaction.id,
+          });
+        }
+      }
+      challenge.status = 'finished';
+      challenge.result = 'draw';
+      challenge.winnerId = null;
+      challenge.finishedAt = now;
+      challenge.payoutGNF = refunds.reduce(
+        (sum, item) => sum + item.amountGNF,
+        0,
+      );
+      challenge.commissionGNF = 0;
+      challenge.payoutTxId = firstTransaction?.id ?? null;
+      return {
+        challenge: this._challengeView(challenge),
+        transaction: firstTransaction,
+        refunds,
+        duplicated: false,
+      };
+    }
+
+    const winnerId = outcome.winnerId;
+    const commission = challenges.commissionGNF(
+      challenge.stakeGNF,
+      challenge.commissionBps,
+    );
+    const payout = challenges.winnerPayoutGNF(
+      challenge.stakeGNF,
+      challenge.commissionBps,
+    );
+    const key = `challenge_payout:${challenge.id}:${winnerId}`;
+    let transaction = this._findTransactionByKey(winnerId, key);
+    if (!transaction) {
+      transaction = this._memoryRecordTransaction({
+        userId: winnerId,
+        kind: 'challenge_payout',
+        amountGNF: payout,
+        reference: challenge.id,
+        idempotencyKey: key,
+        now,
+      });
+      this.wallets.set(winnerId, (this.wallets.get(winnerId) ?? 0) + payout);
+    }
+    challenge.status = 'finished';
+    challenge.result = outcome.result;
+    challenge.winnerId = winnerId;
+    challenge.finishedAt = now;
+    challenge.payoutGNF = payout;
+    challenge.commissionGNF = commission;
+    challenge.payoutTxId = transaction.id;
+    return {
+      challenge: this._challengeView(challenge),
+      transaction,
+      refunds: [],
+      duplicated: false,
+    };
+  }
+
+  // --- Concours de pronostics football (Lot 3) ----------------------------
+
+  _contestMatchIds(contestId) {
+    return this.pronosticContestMatches.get(contestId) ?? [];
+  }
+
+  _contestEffectiveStatus(contest, nowMs = this.clock()) {
+    if (!contest) return null;
+    if (
+      contest.status === 'open' &&
+      new Date(contest.closesAt).getTime() <= nowMs
+    ) {
+      return 'closed';
+    }
+    return contest.status;
+  }
+
+  _countPronosticEntries(contestId) {
+    let count = 0;
+    for (const entry of this.pronosticEntries.values()) {
+      if (entry.contestId === contestId) count += 1;
+    }
+    return count;
+  }
+
+  _pronosticContestView(contest) {
+    if (!contest) return null;
+    const matches = this._contestMatchIds(contest.id)
+      .map((matchId) => this.footballMatches.get(matchId))
+      .filter(Boolean)
+      .map((match) => this._presentFootballMatch(match));
+    return {
+      ...contest,
+      status: this._contestEffectiveStatus(contest),
+      entriesCount: this._countPronosticEntries(contest.id),
+      matches,
+    };
+  }
+
+  _pronosticEntryView(entry) {
+    if (!entry) return null;
+    const user = this.users.get(entry.userId);
+    return {
+      ...entry,
+      displayName: user?.displayName ?? 'Joueur',
+      phone: user?.phone ?? null,
+    };
+  }
+
+  async createPronosticContest(input) {
+    const fields = pronostics.validateContestInput(input, { now: this.clock() });
+    for (const matchId of fields.matchIds) {
+      const match = this.footballMatches.get(matchId);
+      if (!match) {
+        throw new ApiError('match_not_found', `Match inconnu : ${matchId}`, 404);
+      }
+      if (football.normalizeSport(match.sport) !== 'football') {
+        throw new ApiError(
+          'invalid_match',
+          'Seuls les matchs de football peuvent figurer dans un concours de pronostics',
+        );
+      }
+      if (match.status !== 'open') {
+        throw new ApiError(
+          'invalid_match',
+          'Chaque match du concours doit être ouvert aux paris',
+        );
+      }
+      if (new Date(match.startsAt).getTime() <= fields.closesAt.getTime()) {
+        throw new ApiError(
+          'invalid_match',
+          'Chaque match doit débuter après la clôture du concours',
+        );
+      }
+    }
+    const now = new Date(this.clock());
+    const id = newId('pronostic');
+    const contest = {
+      id,
+      title: fields.title,
+      description: fields.description,
+      entryFeeGnf: fields.entryFeeGnf,
+      prizePoolGnf: fields.prizePoolGnf,
+      status: 'open',
+      closesAt: fields.closesAt,
+      createdAt: now,
+      closedAt: null,
+      settledAt: null,
+      cancelledAt: null,
+    };
+    this.pronosticContests.set(id, contest);
+    this.pronosticContestMatches.set(id, [...fields.matchIds]);
+    return this._pronosticContestView(contest);
+  }
+
+  async listPronosticContests({
+    status = null,
+    limit = 50,
+    includeCancelled = false,
+  } = {}) {
+    const filter = status && status !== 'all' ? String(status) : null;
+    if (filter && !pronostics.PRONOSTIC_STATUSES.includes(filter)) {
+      throw new ApiError('invalid_status', 'Filtre de statut inconnu');
+    }
+    let rows = [...this.pronosticContests.values()].map((contest) =>
+      this._pronosticContestView(contest),
+    );
+    if (filter) {
+      rows = rows.filter((contest) => contest.status === filter);
+    } else if (!includeCancelled) {
+      rows = rows.filter((contest) => contest.status !== 'cancelled');
+    }
+    const order = { open: 0, closed: 1, settled: 2, cancelled: 3 };
+    rows.sort((a, b) => {
+      const delta = (order[a.status] ?? 9) - (order[b.status] ?? 9);
+      if (delta !== 0) return delta;
+      if (a.status === 'open') {
+        return new Date(a.closesAt).getTime() - new Date(b.closesAt).getTime();
+      }
+      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+    });
+    return rows.slice(0, clampLimit(limit, 50, 100));
+  }
+
+  async getPronosticContest(contestId) {
+    const contest = this.pronosticContests.get(String(contestId ?? ''));
+    if (!contest) throw new ApiError('contest_not_found', 'Concours inconnu', 404);
+    return this._pronosticContestView(contest);
+  }
+
+  async enterPronosticContest({
+    contestId,
+    userId,
+    predictions,
+    idempotencyKey,
+  }) {
+    this._requireUser(userId);
+    const key = normalizeIdempotencyKey(idempotencyKey);
+    const contest = this.pronosticContests.get(String(contestId ?? ''));
+    if (!contest) throw new ApiError('contest_not_found', 'Concours inconnu', 404);
+
+    const previousByKey = [...this.pronosticEntries.values()].find(
+      (entry) => entry.userId === userId && entry.idempotencyKey === key,
+    );
+    if (previousByKey) {
+      if (previousByKey.contestId !== contest.id) {
+        throw new ApiError(
+          'idempotency_conflict',
+          'Cette clé d’idempotence a déjà été utilisée pour une autre opération',
+          409,
+        );
+      }
+      return {
+        contest: this._pronosticContestView(contest),
+        entry: this._pronosticEntryView(previousByKey),
+        transaction: previousByKey.transactionId
+          ? this.transactions.get(previousByKey.transactionId) ?? null
+          : null,
+        balanceGNF: this.wallets.get(userId) ?? 0,
+        duplicated: true,
+      };
+    }
+    if (this._findTransactionByKey(userId, key)) {
+      throw new ApiError(
+        'idempotency_conflict',
+        'Cette clé d’idempotence a déjà été utilisée pour une autre opération',
+        409,
+      );
+    }
+
+    if (
+      this._contestEffectiveStatus(contest) !== 'open' ||
+      new Date(contest.closesAt).getTime() <= this.clock()
+    ) {
+      throw new ApiError(
+        'contest_closed',
+        'Les inscriptions à ce concours sont closes',
+        409,
+      );
+    }
+    const matchIds = this._contestMatchIds(contest.id);
+    const normalized = pronostics.validatePredictions(predictions, matchIds);
+    const already = [...this.pronosticEntries.values()].find(
+      (entry) => entry.contestId === contest.id && entry.userId === userId,
+    );
+    if (already) {
+      throw new ApiError(
+        'already_entered',
+        'Vous participez déjà à ce concours',
+        409,
+      );
+    }
+    const balance = this.wallets.get(userId) ?? 0;
+    if (balance < contest.entryFeeGnf) {
+      throw new ApiError(
+        'insufficient_funds',
+        `Solde insuffisant (${contest.entryFeeGnf} GNF requis)`,
+      );
+    }
+    const now = new Date(this.clock());
+    let transaction = null;
+    if (contest.entryFeeGnf > 0) {
+      transaction = this._memoryRecordTransaction({
+        userId,
+        kind: 'pronostic_entry',
+        amountGNF: -contest.entryFeeGnf,
+        reference: contest.id,
+        idempotencyKey: key,
+        now,
+      });
+      this.wallets.set(userId, balance - contest.entryFeeGnf);
+      contest.prizePoolGnf += contest.entryFeeGnf;
+    }
+    const entry = {
+      id: newId('pronostic_entry'),
+      contestId: contest.id,
+      userId,
+      predictions: normalized,
+      points: 0,
+      correctCount: 0,
+      rank: null,
+      payoutGnf: 0,
+      transactionId: transaction?.id ?? null,
+      payoutTransactionId: null,
+      idempotencyKey: key,
+      createdAt: now,
+    };
+    this.pronosticEntries.set(entry.id, entry);
+    return {
+      contest: this._pronosticContestView(contest),
+      entry: this._pronosticEntryView(entry),
+      transaction,
+      balanceGNF: this.wallets.get(userId) ?? 0,
+      duplicated: false,
+    };
+  }
+
+  async listMyPronosticEntries(userId, { limit = 50 } = {}) {
+    this._requireUser(userId);
+    return [...this.pronosticEntries.values()]
+      .filter((entry) => entry.userId === userId)
+      .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
+      .slice(0, clampLimit(limit, 50, 100))
+      .map((entry) => {
+        const contest = this.pronosticContests.get(entry.contestId);
+        return {
+          ...this._pronosticEntryView(entry),
+          contestStatus: contest
+            ? this._contestEffectiveStatus(contest)
+            : 'cancelled',
+          contestTitle: contest?.title ?? 'Concours',
+        };
+      });
+  }
+
+  async getPronosticEntry({ contestId, userId } = {}) {
+    const entry = [...this.pronosticEntries.values()].find(
+      (item) => item.contestId === String(contestId ?? '') && item.userId === userId,
+    );
+    return entry ? this._pronosticEntryView(entry) : null;
+  }
+
+  async listPronosticEntries(contestId) {
+    const contest = this.pronosticContests.get(String(contestId ?? ''));
+    if (!contest) throw new ApiError('contest_not_found', 'Concours inconnu', 404);
+    return [...this.pronosticEntries.values()]
+      .filter((entry) => entry.contestId === contest.id)
+      .map((entry) => this._pronosticEntryView(entry))
+      .sort((a, b) => {
+        const ar = a.rank ?? Number.MAX_SAFE_INTEGER;
+        const br = b.rank ?? Number.MAX_SAFE_INTEGER;
+        if (ar !== br) return ar - br;
+        if (b.points !== a.points) return b.points - a.points;
+        const delta =
+          new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+        if (delta !== 0) return delta;
+        return String(a.userId).localeCompare(String(b.userId));
+      });
+  }
+
+  async closePronosticContest(contestId) {
+    const contest = this.pronosticContests.get(String(contestId ?? ''));
+    if (!contest) throw new ApiError('contest_not_found', 'Concours inconnu', 404);
+    if (contest.status === 'settled') {
+      throw new ApiError('contest_settled', 'Concours déjà réglé', 409);
+    }
+    if (contest.status === 'cancelled') {
+      throw new ApiError('contest_cancelled', 'Concours annulé', 409);
+    }
+    if (contest.status === 'closed') {
+      return { contest: this._pronosticContestView(contest), duplicated: true };
+    }
+    const now = new Date(this.clock());
+    contest.status = 'closed';
+    contest.closedAt = now;
+    return { contest: this._pronosticContestView(contest), duplicated: false };
+  }
+
+  async closeDuePronosticContests({ now = this.clock() } = {}) {
+    const at = new Date(now);
+    let closed = 0;
+    for (const contest of this.pronosticContests.values()) {
+      if (contest.status !== 'open') continue;
+      if (new Date(contest.closesAt).getTime() > at.getTime()) continue;
+      contest.status = 'closed';
+      contest.closedAt = at;
+      closed += 1;
+    }
+    return { closed };
+  }
+
+  async settlePronosticContest(contestId) {
+    const contest = this.pronosticContests.get(String(contestId ?? ''));
+    if (!contest) throw new ApiError('contest_not_found', 'Concours inconnu', 404);
+    if (contest.status === 'settled') {
+      throw new ApiError('contest_settled', 'Concours déjà réglé', 409);
+    }
+    if (contest.status === 'cancelled') {
+      throw new ApiError('contest_cancelled', 'Concours annulé', 409);
+    }
+    const nowMs = this.clock();
+    const now = new Date(nowMs);
+    if (new Date(contest.closesAt).getTime() > nowMs) {
+      throw new ApiError(
+        'contest_not_closed',
+        'Le concours n’est pas encore clôturé',
+        409,
+      );
+    }
+    if (contest.status === 'open') {
+      contest.status = 'closed';
+      contest.closedAt = new Date(contest.closesAt);
+    }
+    const matchIds = this._contestMatchIds(contest.id);
+    const results = [];
+    const unresolved = [];
+    for (const matchId of matchIds) {
+      const match = this.footballMatches.get(matchId);
+      if (!match) {
+        unresolved.push(matchId);
+        continue;
+      }
+      if (match.status === 'settled' || match.status === 'cancelled') {
+        results.push({
+          id: matchId,
+          status: match.status,
+          score: match.score ?? null,
+        });
+      } else {
+        unresolved.push(matchId);
+      }
+    }
+    if (unresolved.length > 0) {
+      throw new ApiError(
+        'matches_not_settled',
+        `Tous les matchs ne sont pas réglés (${unresolved.length} restant(s))`,
+        409,
+      );
+    }
+    const settledResults = results.filter(
+      (item) =>
+        item.status === 'settled' && pronostics.matchOutcome(item.score),
+    );
+    if (settledResults.length === 0) {
+      throw new ApiError(
+        'no_settled_matches',
+        'Aucun match n’a de résultat : annulez le concours pour rembourser les frais d’entrée',
+        409,
+      );
+    }
+    const rawEntries = [...this.pronosticEntries.values()].filter(
+      (entry) => entry.contestId === contest.id,
+    );
+    const ranked = pronostics.rankEntries(
+      rawEntries.map((entry) => this._pronosticEntryView(entry)),
+      results,
+    );
+    const payouts = pronostics.computePayouts(contest.prizePoolGnf, ranked);
+    for (const payout of payouts) {
+      const entry = rawEntries.find((item) => item.id === payout.entryId);
+      if (!entry || payout.amountGNF <= 0) continue;
+      const key = `pronostic_prize:${contest.id}:${entry.userId}`;
+      let transaction = this._findTransactionByKey(entry.userId, key);
+      if (!transaction) {
+        transaction = this._memoryRecordTransaction({
+          userId: entry.userId,
+          kind: 'pronostic_prize',
+          amountGNF: payout.amountGNF,
+          reference: contest.id,
+          idempotencyKey: key,
+          now,
+        });
+        this.wallets.set(
+          entry.userId,
+          (this.wallets.get(entry.userId) ?? 0) + payout.amountGNF,
+        );
+      }
+      entry.payoutGnf = payout.amountGNF;
+      entry.payoutTransactionId = transaction.id;
+    }
+    for (const item of ranked) {
+      const entry = rawEntries.find((candidate) => candidate.id === item.id);
+      if (!entry) continue;
+      entry.points = item.points;
+      entry.correctCount = item.correctCount;
+      entry.rank = item.rank;
+    }
+    contest.status = 'settled';
+    contest.settledAt = now;
+    const totalPaidGNF = payouts.reduce(
+      (sum, payout) => sum + payout.amountGNF,
+      0,
+    );
+    return {
+      contest: this._pronosticContestView(contest),
+      payouts,
+      entriesCount: rawEntries.length,
+      totalPaidGNF,
+      prizePoolGNF: contest.prizePoolGnf,
+    };
+  }
+
+  async cancelPronosticContest(contestId) {
+    const contest = this.pronosticContests.get(String(contestId ?? ''));
+    if (!contest) throw new ApiError('contest_not_found', 'Concours inconnu', 404);
+    if (contest.status === 'settled') {
+      throw new ApiError('contest_settled', 'Concours déjà réglé', 409);
+    }
+    if (contest.status === 'cancelled') {
+      throw new ApiError('contest_cancelled', 'Concours déjà annulé', 409);
+    }
+    const now = new Date(this.clock());
+    const refunds = [];
+    let refundedGNF = 0;
+    for (const entry of this.pronosticEntries.values()) {
+      if (entry.contestId !== contest.id) continue;
+      if (contest.entryFeeGnf <= 0) continue;
+      const paid = entry.transactionId
+        ? this.transactions.get(entry.transactionId)
+        : null;
+      const amountGNF = paid ? Math.abs(paid.amountGNF) : contest.entryFeeGnf;
+      if (amountGNF <= 0) continue;
+      const key = `pronostic_refund:${contest.id}:${entry.userId}`;
+      let transaction = this._findTransactionByKey(entry.userId, key);
+      if (!transaction) {
+        transaction = this._memoryRecordTransaction({
+          userId: entry.userId,
+          kind: 'pronostic_refund',
+          amountGNF,
+          reference: contest.id,
+          idempotencyKey: key,
+          now,
+        });
+        this.wallets.set(
+          entry.userId,
+          (this.wallets.get(entry.userId) ?? 0) + amountGNF,
+        );
+        refundedGNF += amountGNF;
+        refunds.push({ userId: entry.userId, amountGNF, transactionId: transaction.id });
+      }
+    }
+    contest.status = 'cancelled';
+    contest.cancelledAt = now;
+    return {
+      contest: this._pronosticContestView(contest),
+      refunds,
+      refundedGNF,
+    };
+  }
+
   // --- Football (paris sportifs) -----------------------------------------
 
   _presentFootballMatch(match) {
@@ -5090,10 +6059,17 @@ async function withTransaction(pool, work) {
 }
 
 class PostgresStore {
-  constructor(pool, { requireKyc = false, jackpotRoll = null } = {}) {
+  constructor(
+    pool,
+    { requireKyc = false, jackpotRoll = null, challengeCommissionBps = null } = {},
+  ) {
     this.pool = pool;
     this.requireKyc = requireKyc;
     this.jackpotRoll = jackpotRoll;
+    this.challengeCommissionBps =
+      challengeCommissionBps === null || challengeCommissionBps === undefined
+        ? challenges.resolveCommissionBps()
+        : challenges.resolveCommissionBps(challengeCommissionBps);
   }
 
   _mapTournament(row, players) {
@@ -9396,6 +10372,1430 @@ class PostgresStore {
     });
   }
 
+  // --- Défis 1v1 P2P (Lot 3) ---------------------------------------------
+
+  getChallengeConfig() {
+    return challenges.publicConfig({ commissionBps: this.challengeCommissionBps });
+  }
+
+  _mapChallenge(row) {
+    return {
+      id: row.id,
+      creatorId: row.creator_id,
+      creatorName: null,
+      opponentId: row.opponent_id ?? null,
+      opponentName: null,
+      winnerId: row.winner_id ?? null,
+      winnerName: null,
+      stakeGNF: Number(row.stake_gnf),
+      perMoveMs: Number(row.per_move_ms),
+      commissionBps: Number(row.commission_bps),
+      status: row.status,
+      gameId: row.game_id ?? null,
+      result: row.result ?? null,
+      payoutGNF: Number(row.payout_gnf ?? 0),
+      commissionGNF: Number(row.commission_gnf ?? 0),
+      createdTxId: row.created_tx_id ?? null,
+      acceptTxId: row.accept_tx_id ?? null,
+      payoutTxId: row.payout_tx_id ?? null,
+      createdAt: row.created_at,
+      acceptedAt: row.accepted_at ?? null,
+      finishedAt: row.finished_at ?? null,
+      expiresAt: row.expires_at,
+    };
+  }
+
+  async _attachChallengeNamesMany(client, list) {
+    if (!list.length) return [];
+    const ids = [
+      ...new Set(
+        list
+          .flatMap((item) => [item.creatorId, item.opponentId, item.winnerId])
+          .filter(Boolean),
+      ),
+    ];
+    const names = new Map();
+    if (ids.length) {
+      const placeholders = ids.map((_, index) => `$${index + 1}`).join(', ');
+      const result = await client.query(
+        `select id, display_name from users where id in (${placeholders})`,
+        ids,
+      );
+      for (const row of result.rows) names.set(row.id, row.display_name);
+    }
+    return list.map((item) => ({
+      ...item,
+      creatorName: names.get(item.creatorId) ?? 'Joueur',
+      opponentName: item.opponentId
+        ? names.get(item.opponentId) ?? 'Joueur'
+        : null,
+      winnerName: item.winnerId ? names.get(item.winnerId) ?? 'Joueur' : null,
+    }));
+  }
+
+  async _attachChallengeNames(client, challenge) {
+    if (!challenge) return null;
+    const [view] = await this._attachChallengeNamesMany(client, [challenge]);
+    return view ?? null;
+  }
+
+  async _challengeByIdIn(client, challengeId, { forUpdate = false } = {}) {
+    const result = await client.query(
+      `select * from challenges where id = $1${forUpdate ? ' for update' : ''}`,
+      [String(challengeId ?? '')],
+    );
+    return result.rowCount ? this._mapChallenge(result.rows[0]) : null;
+  }
+
+  async _pgRefundChallengeStake(client, challenge, userId, now) {
+    const key = `challenge_refund:${challenge.id}:${userId}`;
+    const existing = await this._findTransactionByKey(client, userId, key);
+    if (existing) return { transactionId: existing.id, duplicated: true };
+    const transactionId = newId('tx');
+    await client.query(
+      `insert into transactions
+         (id, user_id, kind, amount_gnf, status, reference, idempotency_key, settled_at)
+       values ($1, $2, 'challenge_refund', $3::bigint, 'completed', $4, $5, $6)`,
+      [transactionId, userId, challenge.stakeGNF, challenge.id, key, now],
+    );
+    await client.query(
+      'update wallets set balance_gnf = balance_gnf + $1::bigint, updated_at = now() where user_id = $2',
+      [challenge.stakeGNF, userId],
+    );
+    return { transactionId, duplicated: false };
+  }
+
+  async _pgExpireChallengeInTransaction(client, challenge, now) {
+    const { transactionId, duplicated } = await this._pgRefundChallengeStake(
+      client,
+      challenge,
+      challenge.creatorId,
+      now,
+    );
+    await client.query(
+      `update challenges
+          set status = 'expired', result = 'expired', finished_at = $2,
+              payout_gnf = stake_gnf, payout_tx_id = $3
+        where id = $1`,
+      [challenge.id, now, transactionId],
+    );
+    return duplicated ? 0 : challenge.stakeGNF;
+  }
+
+  async createChallenge({ creatorId, stakeGNF, perMoveMs, idempotencyKey }) {
+    const key = normalizeIdempotencyKey(idempotencyKey);
+    const stake = challenges.validateStakeGNF(stakeGNF);
+    const moveTime = challenges.validatePerMoveMs(perMoveMs);
+    const result = await withTransaction(this.pool, async (client) => {
+      const balance = await this._lockWallet(client, creatorId);
+      const duplicate = await this._findTransactionByKey(client, creatorId, key);
+      if (duplicate) {
+        const existing =
+          duplicate.kind === 'challenge_escrow' && duplicate.reference
+            ? await this._challengeByIdIn(client, duplicate.reference)
+            : null;
+        if (
+          !existing ||
+          existing.creatorId !== creatorId ||
+          existing.createdTxId !== duplicate.id
+        ) {
+          throw new ApiError(
+            'idempotency_conflict',
+            'Cette clé d’idempotence a déjà été utilisée pour une autre opération',
+            409,
+          );
+        }
+        return {
+          challenge: existing,
+          transaction: duplicate,
+          balanceGNF: balance,
+          duplicated: true,
+        };
+      }
+      if (balance < stake) {
+        throw new ApiError(
+          'insufficient_funds',
+          `Solde insuffisant (${stake} GNF requis)`,
+        );
+      }
+      const now = new Date();
+      const id = newId('challenge');
+      const transactionId = newId('tx');
+      const expiresAt = challenges.openExpiresAt(now.getTime());
+      await client.query(
+        `insert into transactions
+           (id, user_id, kind, amount_gnf, status, reference, idempotency_key, settled_at)
+         values ($1, $2, 'challenge_escrow', $3::bigint, 'completed', $4, $5, $6)`,
+        [transactionId, creatorId, -stake, id, key, now],
+      );
+      await client.query(
+        `update wallets
+            set balance_gnf = balance_gnf - $1::bigint, updated_at = now()
+          where user_id = $2`,
+        [stake, creatorId],
+      );
+      const inserted = await client.query(
+        `insert into challenges
+           (id, creator_id, stake_gnf, per_move_ms, commission_bps, status,
+            created_tx_id, created_at, expires_at)
+         values ($1, $2, $3::bigint, $4, $5, 'open', $6, $7, $8)
+         returning *`,
+        [
+          id,
+          creatorId,
+          stake,
+          moveTime,
+          this.challengeCommissionBps,
+          transactionId,
+          now,
+          expiresAt,
+        ],
+      );
+      return {
+        challenge: this._mapChallenge(inserted.rows[0]),
+        transaction: {
+          id: transactionId,
+          userId: creatorId,
+          kind: 'challenge_escrow',
+          amountGNF: -stake,
+          status: 'completed',
+          reference: id,
+          idempotencyKey: key,
+          createdAt: now,
+          settledAt: now,
+        },
+        balanceGNF: balance - stake,
+        duplicated: false,
+      };
+    });
+    const challenge = await this._attachChallengeNames(this.pool, result.challenge);
+    return { ...result, challenge };
+  }
+
+  async getChallenge(challengeId) {
+    await this.expireOpenChallenges();
+    const challenge = await this._challengeByIdIn(this.pool, challengeId);
+    if (!challenge) throw new ApiError('challenge_not_found', 'Défi inconnu', 404);
+    return this._attachChallengeNames(this.pool, challenge);
+  }
+
+  async listOpenChallenges({ excludeUserId = null, limit = 50 } = {}) {
+    await this.expireOpenChallenges();
+    const max = clampLimit(limit, 50, 100);
+    const result = excludeUserId
+      ? await this.pool.query(
+          `select * from challenges
+            where status = 'open' and creator_id <> $1
+            order by created_at desc
+            limit $2`,
+          [excludeUserId, max],
+        )
+      : await this.pool.query(
+          `select * from challenges
+            where status = 'open'
+            order by created_at desc
+            limit $1`,
+          [max],
+        );
+    return this._attachChallengeNamesMany(
+      this.pool,
+      result.rows.map((row) => this._mapChallenge(row)),
+    );
+  }
+
+  async listUserChallenges(userId, { limit = 50 } = {}) {
+    await this.expireOpenChallenges();
+    const result = await this.pool.query(
+      `select * from challenges
+        where creator_id = $1 or opponent_id = $1
+        order by created_at desc
+        limit $2`,
+      [userId, clampLimit(limit, 50, 100)],
+    );
+    return this._attachChallengeNamesMany(
+      this.pool,
+      result.rows.map((row) => this._mapChallenge(row)),
+    );
+  }
+
+  async listAllChallenges({ status = null, limit = 100 } = {}) {
+    await this.expireOpenChallenges();
+    const filter = status && status !== 'all' ? String(status) : null;
+    if (filter && !challenges.CHALLENGE_STATUSES.includes(filter)) {
+      throw new ApiError('invalid_status', 'Filtre de statut inconnu');
+    }
+    const max = clampLimit(limit, 100, 500);
+    const result = filter
+      ? await this.pool.query(
+          `select * from challenges where status = $1 order by created_at desc limit $2`,
+          [filter, max],
+        )
+      : await this.pool.query(
+          `select * from challenges order by created_at desc limit $1`,
+          [max],
+        );
+    return this._attachChallengeNamesMany(
+      this.pool,
+      result.rows.map((row) => this._mapChallenge(row)),
+    );
+  }
+
+  async listChallengesByStatus(status) {
+    const result = await this.pool.query(
+      `select * from challenges where status = $1 order by created_at desc limit 500`,
+      [status],
+    );
+    return this._attachChallengeNamesMany(
+      this.pool,
+      result.rows.map((row) => this._mapChallenge(row)),
+    );
+  }
+
+  async acceptChallenge({ challengeId, userId, idempotencyKey }) {
+    const key = normalizeIdempotencyKey(idempotencyKey);
+    const id = String(challengeId ?? '');
+    const outcome = await withTransaction(this.pool, async (client) => {
+      const found = await client.query(
+        'select * from challenges where id = $1 for update',
+        [id],
+      );
+      const challenge = found.rowCount ? this._mapChallenge(found.rows[0]) : null;
+      const balance = await this._lockWallet(client, userId);
+      const duplicate = await this._findTransactionByKey(client, userId, key);
+      if (duplicate) {
+        if (duplicate.kind !== 'challenge_escrow' || duplicate.reference !== id) {
+          throw new ApiError(
+            'idempotency_conflict',
+            'Cette clé d’idempotence a déjà été utilisée pour une autre opération',
+            409,
+          );
+        }
+        if (!challenge || challenge.acceptTxId !== duplicate.id) {
+          throw new ApiError(
+            'idempotency_conflict',
+            'Cette clé d’idempotence a déjà été utilisée pour une autre opération',
+            409,
+          );
+        }
+        if (challenge.status === 'cancelled' || challenge.status === 'expired') {
+          throw new ApiError('challenge_cancelled', 'Ce défi a été annulé', 409);
+        }
+        return {
+          challenge,
+          transaction: duplicate,
+          balanceGNF: balance,
+          duplicated: true,
+        };
+      }
+      if (!challenge) {
+        throw new ApiError('challenge_not_found', 'Défi inconnu', 404);
+      }
+      if (challenge.creatorId === userId) {
+        throw new ApiError(
+          'cannot_accept_own_challenge',
+          'Vous ne pouvez pas accepter votre propre défi',
+          409,
+        );
+      }
+      const now = new Date();
+      if (
+        challenge.status === 'open' &&
+        challenges.isExpired(challenge, now.getTime())
+      ) {
+        await this._pgExpireChallengeInTransaction(client, challenge, now);
+        return { expired: true };
+      }
+      if (challenge.status !== 'open') {
+        throw new ApiError('challenge_not_open', 'Ce défi n’est plus ouvert', 409);
+      }
+      if (balance < challenge.stakeGNF) {
+        throw new ApiError(
+          'insufficient_funds',
+          `Solde insuffisant (${challenge.stakeGNF} GNF requis)`,
+        );
+      }
+      const transactionId = newId('tx');
+      const gameId = newId('game');
+      await client.query(
+        `insert into transactions
+           (id, user_id, kind, amount_gnf, status, reference, idempotency_key, settled_at)
+         values ($1, $2, 'challenge_escrow', $3::bigint, 'completed', $4, $5, $6)`,
+        [transactionId, userId, -challenge.stakeGNF, id, key, now],
+      );
+      await client.query(
+        `update wallets
+            set balance_gnf = balance_gnf - $1::bigint, updated_at = now()
+          where user_id = $2`,
+        [challenge.stakeGNF, userId],
+      );
+      const updated = await client.query(
+        `update challenges
+            set opponent_id = $2, status = 'playing', accepted_at = $3,
+                accept_tx_id = $4, game_id = $5
+          where id = $1
+          returning *`,
+        [id, userId, now, transactionId, gameId],
+      );
+      return {
+        challenge: this._mapChallenge(updated.rows[0]),
+        transaction: {
+          id: transactionId,
+          userId,
+          kind: 'challenge_escrow',
+          amountGNF: -challenge.stakeGNF,
+          status: 'completed',
+          reference: id,
+          idempotencyKey: key,
+          createdAt: now,
+          settledAt: now,
+        },
+        balanceGNF: balance - challenge.stakeGNF,
+        duplicated: false,
+      };
+    });
+    if (outcome.expired) {
+      throw new ApiError('challenge_expired', 'Ce défi a expiré', 409);
+    }
+    const challenge = await this._attachChallengeNames(this.pool, outcome.challenge);
+    return { ...outcome, challenge };
+  }
+
+  async cancelChallenge({ challengeId, userId }) {
+    const outcome = await withTransaction(this.pool, async (client) => {
+      const found = await client.query(
+        'select * from challenges where id = $1 for update',
+        [String(challengeId ?? '')],
+      );
+      if (!found.rowCount) {
+        throw new ApiError('challenge_not_found', 'Défi inconnu', 404);
+      }
+      const challenge = this._mapChallenge(found.rows[0]);
+      if (challenge.creatorId !== userId) {
+        throw new ApiError(
+          'forbidden',
+          'Seul le créateur peut annuler ce défi',
+          403,
+        );
+      }
+      const now = new Date();
+      if (
+        challenge.status === 'open' &&
+        challenges.isExpired(challenge, now.getTime())
+      ) {
+        await this._pgExpireChallengeInTransaction(client, challenge, now);
+        return { expired: true };
+      }
+      if (challenge.status !== 'open') {
+        throw new ApiError('challenge_not_open', 'Ce défi n’est plus ouvert', 409);
+      }
+      const balance = await this._lockWallet(client, userId);
+      const { transactionId } = await this._pgRefundChallengeStake(
+        client,
+        challenge,
+        userId,
+        now,
+      );
+      const updated = await client.query(
+        `update challenges
+            set status = 'cancelled', result = 'cancelled', finished_at = $2,
+                payout_gnf = stake_gnf, payout_tx_id = $3
+          where id = $1
+          returning *`,
+        [challenge.id, now, transactionId],
+      );
+      return {
+        challenge: this._mapChallenge(updated.rows[0]),
+        transaction: {
+          id: transactionId,
+          userId,
+          kind: 'challenge_refund',
+          amountGNF: challenge.stakeGNF,
+          status: 'completed',
+          reference: challenge.id,
+          idempotencyKey: `challenge_refund:${challenge.id}:${userId}`,
+          createdAt: now,
+          settledAt: now,
+        },
+        refundedGNF: challenge.stakeGNF,
+        balanceGNF: balance + challenge.stakeGNF,
+      };
+    });
+    if (outcome.expired) {
+      throw new ApiError('challenge_expired', 'Ce défi a expiré', 409);
+    }
+    const challenge = await this._attachChallengeNames(this.pool, outcome.challenge);
+    return { ...outcome, challenge };
+  }
+
+  async expireOpenChallenges({ now = Date.now() } = {}) {
+    const at = new Date(now);
+    const due = await this.pool.query(
+      `select id from challenges
+        where status = 'open' and expires_at <= $1
+        order by expires_at asc
+        limit 200`,
+      [at],
+    );
+    let expired = 0;
+    let refundedGNF = 0;
+    for (const row of due.rows) {
+      const outcome = await withTransaction(this.pool, async (client) => {
+        const found = await client.query(
+          'select * from challenges where id = $1 for update',
+          [row.id],
+        );
+        if (!found.rowCount) return { skipped: true };
+        const challenge = this._mapChallenge(found.rows[0]);
+        if (
+          challenge.status !== 'open' ||
+          !challenges.isExpired(challenge, at.getTime())
+        ) {
+          return { skipped: true };
+        }
+        const refunded = await this._pgExpireChallengeInTransaction(
+          client,
+          challenge,
+          at,
+        );
+        return { skipped: false, refunded };
+      });
+      if (!outcome.skipped) {
+        expired += 1;
+        refundedGNF += outcome.refunded;
+      }
+    }
+    return { expired, refundedGNF };
+  }
+
+  async refundAcceptedChallenge({ challengeId, gameId = null } = {}) {
+    const outcome = await withTransaction(this.pool, async (client) => {
+      const found = await client.query(
+        'select * from challenges where id = $1 for update',
+        [String(challengeId ?? '')],
+      );
+      if (!found.rowCount) {
+        throw new ApiError('challenge_not_found', 'Défi inconnu', 404);
+      }
+      const challenge = this._mapChallenge(found.rows[0]);
+      if (gameId && challenge.gameId && challenge.gameId !== gameId) {
+        throw new ApiError(
+          'challenge_game_mismatch',
+          'Partie inattendue pour ce défi',
+          409,
+        );
+      }
+      if (challenge.status !== 'playing') {
+        return { challenge, refunds: [], refundedGNF: 0, duplicated: true };
+      }
+      const now = new Date();
+      const refunds = [];
+      for (const playerId of [challenge.creatorId, challenge.opponentId]) {
+        if (!playerId) continue;
+        const { transactionId, duplicated } = await this._pgRefundChallengeStake(
+          client,
+          challenge,
+          playerId,
+          now,
+        );
+        if (!duplicated) {
+          refunds.push({
+            userId: playerId,
+            amountGNF: challenge.stakeGNF,
+            transactionId,
+          });
+        }
+      }
+      const refundedGNF = refunds.reduce((sum, item) => sum + item.amountGNF, 0);
+      const updated = await client.query(
+        `update challenges
+            set status = 'cancelled', result = 'cancelled', finished_at = $2,
+                payout_gnf = $3::bigint, payout_tx_id = $4
+          where id = $1
+          returning *`,
+        [challenge.id, now, refundedGNF, refunds[0]?.transactionId ?? null],
+      );
+      return {
+        challenge: this._mapChallenge(updated.rows[0]),
+        refunds,
+        refundedGNF,
+        duplicated: false,
+      };
+    });
+    const challenge = await this._attachChallengeNames(this.pool, outcome.challenge);
+    return { ...outcome, challenge };
+  }
+
+  async settleChallengeByGame({ gameId, result } = {}) {
+    const id = String(gameId ?? '');
+    const outcome = await withTransaction(this.pool, async (client) => {
+      const found = await client.query(
+        'select * from challenges where game_id = $1 for update',
+        [id],
+      );
+      if (!found.rowCount) return null;
+      const challenge = this._mapChallenge(found.rows[0]);
+      if (challenge.status === 'finished' || challenge.status !== 'playing') {
+        let transaction = null;
+        if (challenge.payoutTxId) {
+          const tx = await client.query(
+            'select * from transactions where id = $1',
+            [challenge.payoutTxId],
+          );
+          if (tx.rowCount) transaction = this._mapTransaction(tx.rows[0]);
+        } else if (challenge.acceptTxId) {
+          const tx = await client.query(
+            'select * from transactions where id = $1',
+            [challenge.acceptTxId],
+          );
+          if (tx.rowCount) transaction = this._mapTransaction(tx.rows[0]);
+        }
+        return { challenge, transaction, refunds: [], duplicated: true };
+      }
+      const now = new Date();
+      const gameOutcome = challenges.resultForGame(result, challenge);
+      if (gameOutcome.result === 'draw') {
+        const refunds = [];
+        let firstTransaction = null;
+        for (const playerId of [challenge.creatorId, challenge.opponentId]) {
+          if (!playerId) continue;
+          const { transactionId, duplicated } =
+            await this._pgRefundChallengeStake(client, challenge, playerId, now);
+          if (!firstTransaction) {
+            const tx = await client.query(
+              'select * from transactions where id = $1',
+              [transactionId],
+            );
+            firstTransaction = tx.rowCount
+              ? this._mapTransaction(tx.rows[0])
+              : null;
+          }
+          if (!duplicated) {
+            refunds.push({
+              userId: playerId,
+              amountGNF: challenge.stakeGNF,
+              transactionId,
+            });
+          }
+        }
+        const refundedGNF = refunds.reduce((sum, item) => sum + item.amountGNF, 0);
+        const updated = await client.query(
+          `update challenges
+              set status = 'finished', result = 'draw', winner_id = null,
+                  finished_at = $2, payout_gnf = $3::bigint,
+                  commission_gnf = 0, payout_tx_id = $4
+            where id = $1
+            returning *`,
+          [challenge.id, now, refundedGNF, firstTransaction?.id ?? null],
+        );
+        return {
+          challenge: this._mapChallenge(updated.rows[0]),
+          transaction: firstTransaction,
+          refunds,
+          duplicated: false,
+        };
+      }
+
+      const winnerId = gameOutcome.winnerId;
+      const commission = challenges.commissionGNF(
+        challenge.stakeGNF,
+        challenge.commissionBps,
+      );
+      const payout = challenges.winnerPayoutGNF(
+        challenge.stakeGNF,
+        challenge.commissionBps,
+      );
+      const key = `challenge_payout:${challenge.id}:${winnerId}`;
+      const existing = await this._findTransactionByKey(client, winnerId, key);
+      let transaction = existing;
+      if (!existing) {
+        const transactionId = newId('tx');
+        const insertedTx = await client.query(
+          `insert into transactions
+             (id, user_id, kind, amount_gnf, status, reference, idempotency_key, settled_at)
+           values ($1, $2, 'challenge_payout', $3::bigint, 'completed', $4, $5, $6)
+           returning *`,
+          [transactionId, winnerId, payout, challenge.id, key, now],
+        );
+        transaction = this._mapTransaction(insertedTx.rows[0]);
+        await client.query(
+          `update wallets
+              set balance_gnf = balance_gnf + $1::bigint, updated_at = now()
+            where user_id = $2`,
+          [payout, winnerId],
+        );
+      }
+      const updated = await client.query(
+        `update challenges
+            set status = 'finished', result = $2, winner_id = $3,
+                finished_at = $4, payout_gnf = $5::bigint,
+                commission_gnf = $6, payout_tx_id = $7
+          where id = $1
+          returning *`,
+        [
+          challenge.id,
+          gameOutcome.result,
+          winnerId,
+          now,
+          payout,
+          commission,
+          transaction.id,
+        ],
+      );
+      return {
+        challenge: this._mapChallenge(updated.rows[0]),
+        transaction,
+        refunds: [],
+        duplicated: false,
+      };
+    });
+    if (!outcome) return null;
+    const challenge = await this._attachChallengeNames(this.pool, outcome.challenge);
+    return { ...outcome, challenge };
+  }
+
+  // --- Concours de pronostics football (Lot 3) ----------------------------
+
+  _mapPronosticContest(row, { entriesCount = 0, matches = [], now = Date.now() } = {}) {
+    let status = row.status;
+    if (status === 'open' && new Date(row.closes_at).getTime() <= now) {
+      status = 'closed';
+    }
+    return {
+      id: row.id,
+      title: row.title,
+      description: row.description ?? '',
+      entryFeeGnf: Number(row.entry_fee_gnf),
+      prizePoolGnf: Number(row.prize_pool_gnf),
+      status,
+      closesAt: row.closes_at,
+      createdAt: row.created_at,
+      closedAt: row.closed_at ?? null,
+      settledAt: row.settled_at ?? null,
+      cancelledAt: row.cancelled_at ?? null,
+      entriesCount: Number(entriesCount ?? 0),
+      matches,
+    };
+  }
+
+  _mapPronosticEntry(row, { withUser = false } = {}) {
+    let predictions = row.predictions ?? {};
+    if (typeof predictions === 'string') {
+      try {
+        predictions = JSON.parse(predictions);
+      } catch {
+        predictions = {};
+      }
+    }
+    const entry = {
+      id: row.id,
+      contestId: row.contest_id,
+      userId: row.user_id,
+      predictions,
+      points: Number(row.points ?? 0),
+      correctCount: Number(row.correct_count ?? 0),
+      rank: row.rank_position == null ? null : Number(row.rank_position),
+      payoutGnf: Number(row.payout_gnf ?? 0),
+      transactionId: row.transaction_id ?? null,
+      payoutTransactionId: row.payout_transaction_id ?? null,
+      idempotencyKey: row.idempotency_key,
+      createdAt: row.created_at,
+    };
+    if (withUser) {
+      entry.displayName = row.display_name ?? 'Joueur';
+      entry.phone = row.phone ?? null;
+    }
+    return entry;
+  }
+
+  async _pronosticContestViewIn(client, row, { now = Date.now() } = {}) {
+    const contest = this._mapPronosticContest(row, { now });
+    const entries = await client.query(
+      'select count(*) as total from pronostic_entries where contest_id = $1',
+      [contest.id],
+    );
+    contest.entriesCount = Number(entries.rows[0]?.total ?? 0);
+    const matchRows = await client.query(
+      `select fm.*
+         from pronostic_contest_matches pcm
+         join football_matches fm on fm.id = pcm.match_id
+        where pcm.contest_id = $1
+        order by pcm.position asc`,
+      [contest.id],
+    );
+    contest.matches = matchRows.rows.map((matchRow) =>
+      this._mapFootballMatch(matchRow),
+    );
+    return contest;
+  }
+
+  async createPronosticContest(input) {
+    const fields = pronostics.validateContestInput(input, { now: Date.now() });
+    return withTransaction(this.pool, async (client) => {
+      for (const matchId of fields.matchIds) {
+        const found = await client.query(
+          'select * from football_matches where id = $1',
+          [matchId],
+        );
+        if (!found.rowCount) {
+          throw new ApiError('match_not_found', `Match inconnu : ${matchId}`, 404);
+        }
+        const match = this._mapFootballMatch(found.rows[0]);
+        if (football.normalizeSport(match.sport) !== 'football') {
+          throw new ApiError(
+            'invalid_match',
+            'Seuls les matchs de football peuvent figurer dans un concours de pronostics',
+          );
+        }
+        if (match.status !== 'open') {
+          throw new ApiError(
+            'invalid_match',
+            'Chaque match du concours doit être ouvert aux paris',
+          );
+        }
+        if (new Date(match.startsAt).getTime() <= fields.closesAt.getTime()) {
+          throw new ApiError(
+            'invalid_match',
+            'Chaque match doit débuter après la clôture du concours',
+          );
+        }
+      }
+      const id = newId('pronostic');
+      const now = new Date();
+      const inserted = await client.query(
+        `insert into pronostic_contests
+           (id, title, description, entry_fee_gnf, prize_pool_gnf, status,
+            closes_at, created_at)
+         values ($1, $2, $3, $4::bigint, $5::bigint, 'open', $6, $7)
+         returning *`,
+        [
+          id,
+          fields.title,
+          fields.description,
+          fields.entryFeeGnf,
+          fields.prizePoolGnf,
+          fields.closesAt,
+          now,
+        ],
+      );
+      for (let index = 0; index < fields.matchIds.length; index += 1) {
+        await client.query(
+          `insert into pronostic_contest_matches (contest_id, match_id, position)
+           values ($1, $2, $3)`,
+          [id, fields.matchIds[index], index],
+        );
+      }
+      return this._pronosticContestViewIn(client, inserted.rows[0], {
+        now: now.getTime(),
+      });
+    });
+  }
+
+  async listPronosticContests({
+    status = null,
+    limit = 50,
+    includeCancelled = false,
+  } = {}) {
+    const filter = status && status !== 'all' ? String(status) : null;
+    if (filter && !pronostics.PRONOSTIC_STATUSES.includes(filter)) {
+      throw new ApiError('invalid_status', 'Filtre de statut inconnu');
+    }
+    const now = Date.now();
+    const rows = await this.pool.query(
+      'select * from pronostic_contests order by created_at desc limit 500',
+    );
+    const counts = await this.pool.query(
+      'select contest_id, count(*) as total from pronostic_entries group by contest_id',
+    );
+    const countById = new Map(
+      counts.rows.map((row) => [row.contest_id, Number(row.total)]),
+    );
+    const matchRows = await this.pool.query(
+      `select pcm.contest_id, fm.*
+         from pronostic_contest_matches pcm
+         join football_matches fm on fm.id = pcm.match_id
+        order by pcm.contest_id asc, pcm.position asc`,
+    );
+    const matchesByContest = new Map();
+    for (const row of matchRows.rows) {
+      const match = this._mapFootballMatch(row);
+      if (!matchesByContest.has(row.contest_id)) {
+        matchesByContest.set(row.contest_id, []);
+      }
+      matchesByContest.get(row.contest_id).push(match);
+    }
+    let contests = rows.rows.map((row) =>
+      this._mapPronosticContest(row, {
+        entriesCount: countById.get(row.id) ?? 0,
+        matches: matchesByContest.get(row.id) ?? [],
+        now,
+      }),
+    );
+    if (filter) {
+      contests = contests.filter((contest) => contest.status === filter);
+    } else if (!includeCancelled) {
+      contests = contests.filter((contest) => contest.status !== 'cancelled');
+    }
+    const order = { open: 0, closed: 1, settled: 2, cancelled: 3 };
+    contests.sort((a, b) => {
+      const delta = (order[a.status] ?? 9) - (order[b.status] ?? 9);
+      if (delta !== 0) return delta;
+      if (a.status === 'open') {
+        return new Date(a.closesAt).getTime() - new Date(b.closesAt).getTime();
+      }
+      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+    });
+    return contests.slice(0, clampLimit(limit, 50, 100));
+  }
+
+  async getPronosticContest(contestId) {
+    const found = await this.pool.query(
+      'select * from pronostic_contests where id = $1',
+      [String(contestId ?? '')],
+    );
+    if (!found.rowCount) {
+      throw new ApiError('contest_not_found', 'Concours inconnu', 404);
+    }
+    return this._pronosticContestViewIn(this.pool, found.rows[0]);
+  }
+
+  async enterPronosticContest({
+    contestId,
+    userId,
+    predictions,
+    idempotencyKey,
+  }) {
+    const key = normalizeIdempotencyKey(idempotencyKey);
+    try {
+      return await withTransaction(this.pool, async (client) => {
+        const found = await client.query(
+          'select * from pronostic_contests where id = $1 for update',
+          [String(contestId ?? '')],
+        );
+        const contestRow = found.rows[0] ?? null;
+        const balance = await this._lockWallet(client, userId);
+        const previous = await client.query(
+          'select * from pronostic_entries where user_id = $1 and idempotency_key = $2',
+          [userId, key],
+        );
+        const userRow = await client.query(
+          'select display_name, phone from users where id = $1',
+          [userId],
+        );
+        const userInfo = {
+          displayName: userRow.rows[0]?.display_name ?? 'Joueur',
+          phone: userRow.rows[0]?.phone ?? null,
+        };
+        if (previous.rowCount) {
+          const entry = this._mapPronosticEntry(previous.rows[0], {
+            withUser: true,
+          });
+          if (!contestRow || entry.contestId !== contestRow.id) {
+            throw new ApiError(
+              'idempotency_conflict',
+              'Cette clé d’idempotence a déjà été utilisée pour une autre opération',
+              409,
+            );
+          }
+          let transaction = null;
+          if (entry.transactionId) {
+            const tx = await client.query(
+              'select * from transactions where id = $1',
+              [entry.transactionId],
+            );
+            if (tx.rowCount) transaction = this._mapTransaction(tx.rows[0]);
+          }
+          const contest = await this._pronosticContestViewIn(
+            client,
+            contestRow,
+          );
+          return {
+            contest,
+            entry: { ...entry, ...userInfo },
+            transaction,
+            balanceGNF: balance,
+            duplicated: true,
+          };
+        }
+        const existingTx = await this._findTransactionByKey(client, userId, key);
+        if (existingTx) {
+          throw new ApiError(
+            'idempotency_conflict',
+            'Cette clé d’idempotence a déjà été utilisée pour une autre opération',
+            409,
+          );
+        }
+        if (!contestRow) {
+          throw new ApiError('contest_not_found', 'Concours inconnu', 404);
+        }
+        const now = new Date();
+        if (
+          contestRow.status !== 'open' ||
+          new Date(contestRow.closes_at).getTime() <= now.getTime()
+        ) {
+          throw new ApiError(
+            'contest_closed',
+            'Les inscriptions à ce concours sont closes',
+            409,
+          );
+        }
+        const matchRows = await client.query(
+          `select match_id from pronostic_contest_matches
+            where contest_id = $1
+            order by position asc`,
+          [contestRow.id],
+        );
+        const matchIds = matchRows.rows.map((row) => row.match_id);
+        const normalized = pronostics.validatePredictions(predictions, matchIds);
+        const already = await client.query(
+          'select id from pronostic_entries where contest_id = $1 and user_id = $2',
+          [contestRow.id, userId],
+        );
+        if (already.rowCount) {
+          throw new ApiError(
+            'already_entered',
+            'Vous participez déjà à ce concours',
+            409,
+          );
+        }
+        const fee = Number(contestRow.entry_fee_gnf);
+        if (balance < fee) {
+          throw new ApiError(
+            'insufficient_funds',
+            `Solde insuffisant (${fee} GNF requis)`,
+          );
+        }
+        let transactionId = null;
+        let transaction = null;
+        if (fee > 0) {
+          const insertedTx = await client.query(
+            `insert into transactions
+               (id, user_id, kind, amount_gnf, status, reference, idempotency_key, settled_at)
+             values ($1, $2, 'pronostic_entry', $3::bigint, 'completed', $4, $5, $6)
+             returning *`,
+            [newId('tx'), userId, -fee, contestRow.id, key, now],
+          );
+          transaction = this._mapTransaction(insertedTx.rows[0]);
+          transactionId = transaction.id;
+          await client.query(
+            `update wallets
+                set balance_gnf = balance_gnf - $1::bigint, updated_at = now()
+              where user_id = $2`,
+            [fee, userId],
+          );
+          const updatedContest = await client.query(
+            `update pronostic_contests
+                set prize_pool_gnf = prize_pool_gnf + $1::bigint
+              where id = $2
+              returning *`,
+            [fee, contestRow.id],
+          );
+          contestRow.prize_pool_gnf = updatedContest.rows[0].prize_pool_gnf;
+        }
+        const entryId = newId('pronostic_entry');
+        await client.query(
+          `insert into pronostic_entries
+             (id, contest_id, user_id, predictions, transaction_id,
+              idempotency_key, created_at)
+           values ($1, $2, $3, $4::jsonb, $5, $6, $7)`,
+          [
+            entryId,
+            contestRow.id,
+            userId,
+            JSON.stringify(normalized),
+            transactionId,
+            key,
+            now,
+          ],
+        );
+        const contest = await this._pronosticContestViewIn(client, contestRow, {
+          now: now.getTime(),
+        });
+        return {
+          contest,
+          entry: {
+            id: entryId,
+            contestId: contestRow.id,
+            userId,
+            predictions: normalized,
+            points: 0,
+            correctCount: 0,
+            rank: null,
+            payoutGnf: 0,
+            transactionId,
+            payoutTransactionId: null,
+            idempotencyKey: key,
+            createdAt: now,
+            ...userInfo,
+          },
+          transaction,
+          balanceGNF: balance - fee,
+          duplicated: false,
+        };
+      });
+    } catch (error) {
+      if (error?.code === '23505') {
+        const text = `${error.constraint ?? ''} ${error.detail ?? ''}`;
+        if (text.includes('contest_user') || /contest_id.*user_id/.test(text)) {
+          throw new ApiError(
+            'already_entered',
+            'Vous participez déjà à ce concours',
+            409,
+          );
+        }
+        throw new ApiError(
+          'idempotency_conflict',
+          'Cette clé d’idempotence a déjà été utilisée pour une autre opération',
+          409,
+        );
+      }
+      throw error;
+    }
+  }
+
+  async listMyPronosticEntries(userId, { limit = 50 } = {}) {
+    const result = await this.pool.query(
+      `select pe.*, u.display_name, u.phone,
+              pc.title as contest_title, pc.status as contest_status,
+              pc.closes_at as contest_closes_at
+         from pronostic_entries pe
+         join users u on u.id = pe.user_id
+         join pronostic_contests pc on pc.id = pe.contest_id
+        where pe.user_id = $1
+        order by pe.created_at desc
+        limit $2`,
+      [userId, clampLimit(limit, 50, 100)],
+    );
+    const now = Date.now();
+    return result.rows.map((row) => {
+      const entry = this._mapPronosticEntry(row, { withUser: true });
+      let contestStatus = row.contest_status;
+      if (
+        contestStatus === 'open' &&
+        new Date(row.contest_closes_at).getTime() <= now
+      ) {
+        contestStatus = 'closed';
+      }
+      return {
+        ...entry,
+        contestStatus,
+        contestTitle: row.contest_title ?? 'Concours',
+      };
+    });
+  }
+
+  async getPronosticEntry({ contestId, userId } = {}) {
+    const result = await this.pool.query(
+      `select pe.*, u.display_name, u.phone
+         from pronostic_entries pe
+         join users u on u.id = pe.user_id
+        where pe.contest_id = $1 and pe.user_id = $2`,
+      [String(contestId ?? ''), userId],
+    );
+    return result.rowCount
+      ? this._mapPronosticEntry(result.rows[0], { withUser: true })
+      : null;
+  }
+
+  async listPronosticEntries(contestId) {
+    const found = await this.pool.query(
+      'select id from pronostic_contests where id = $1',
+      [String(contestId ?? '')],
+    );
+    if (!found.rowCount) {
+      throw new ApiError('contest_not_found', 'Concours inconnu', 404);
+    }
+    const result = await this.pool.query(
+      `select pe.*, u.display_name, u.phone
+         from pronostic_entries pe
+         join users u on u.id = pe.user_id
+        where pe.contest_id = $1`,
+      [contestId],
+    );
+    return result.rows
+      .map((row) => this._mapPronosticEntry(row, { withUser: true }))
+      .sort((a, b) => {
+        const ar = a.rank ?? Number.MAX_SAFE_INTEGER;
+        const br = b.rank ?? Number.MAX_SAFE_INTEGER;
+        if (ar !== br) return ar - br;
+        if (b.points !== a.points) return b.points - a.points;
+        const delta =
+          new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+        if (delta !== 0) return delta;
+        return String(a.userId).localeCompare(String(b.userId));
+      });
+  }
+
+  async closePronosticContest(contestId) {
+    return withTransaction(this.pool, async (client) => {
+      const found = await client.query(
+        'select * from pronostic_contests where id = $1 for update',
+        [String(contestId ?? '')],
+      );
+      if (!found.rowCount) {
+        throw new ApiError('contest_not_found', 'Concours inconnu', 404);
+      }
+      const row = found.rows[0];
+      if (row.status === 'settled') {
+        throw new ApiError('contest_settled', 'Concours déjà réglé', 409);
+      }
+      if (row.status === 'cancelled') {
+        throw new ApiError('contest_cancelled', 'Concours annulé', 409);
+      }
+      if (row.status === 'closed') {
+        return {
+          contest: await this._pronosticContestViewIn(client, row),
+          duplicated: true,
+        };
+      }
+      const updated = await client.query(
+        `update pronostic_contests
+            set status = 'closed', closed_at = $2
+          where id = $1
+          returning *`,
+        [row.id, new Date()],
+      );
+      return {
+        contest: await this._pronosticContestViewIn(client, updated.rows[0]),
+        duplicated: false,
+      };
+    });
+  }
+
+  async closeDuePronosticContests({ now = Date.now() } = {}) {
+    const at = new Date(now);
+    const result = await this.pool.query(
+      `update pronostic_contests
+          set status = 'closed', closed_at = $1
+        where status = 'open' and closes_at <= $1`,
+      [at],
+    );
+    return { closed: result.rowCount ?? 0 };
+  }
+
+  async settlePronosticContest(contestId) {
+    return withTransaction(this.pool, async (client) => {
+      const found = await client.query(
+        'select * from pronostic_contests where id = $1 for update',
+        [String(contestId ?? '')],
+      );
+      if (!found.rowCount) {
+        throw new ApiError('contest_not_found', 'Concours inconnu', 404);
+      }
+      let row = found.rows[0];
+      if (row.status === 'settled') {
+        throw new ApiError('contest_settled', 'Concours déjà réglé', 409);
+      }
+      if (row.status === 'cancelled') {
+        throw new ApiError('contest_cancelled', 'Concours annulé', 409);
+      }
+      const now = new Date();
+      if (new Date(row.closes_at).getTime() > now.getTime()) {
+        throw new ApiError(
+          'contest_not_closed',
+          'Le concours n’est pas encore clôturé',
+          409,
+        );
+      }
+      if (row.status === 'open') {
+        const closed = await client.query(
+          `update pronostic_contests
+              set status = 'closed', closed_at = $2
+            where id = $1
+            returning *`,
+          [row.id, new Date(row.closes_at)],
+        );
+        row = closed.rows[0];
+      }
+      const matchRows = await client.query(
+        `select fm.*
+           from pronostic_contest_matches pcm
+           join football_matches fm on fm.id = pcm.match_id
+          where pcm.contest_id = $1
+          order by pcm.position asc`,
+        [row.id],
+      );
+      const results = [];
+      const unresolved = [];
+      for (const matchRow of matchRows.rows) {
+        const match = this._mapFootballMatch(matchRow);
+        if (match.status === 'settled' || match.status === 'cancelled') {
+          results.push({
+            id: match.id,
+            status: match.status,
+            score: match.score ?? null,
+          });
+        } else {
+          unresolved.push(match.id);
+        }
+      }
+      if (unresolved.length > 0 || results.length !== matchRows.rows.length) {
+        throw new ApiError(
+          'matches_not_settled',
+          `Tous les matchs ne sont pas réglés (${unresolved.length} restant(s))`,
+          409,
+        );
+      }
+      const settledResults = results.filter(
+        (item) =>
+          item.status === 'settled' && pronostics.matchOutcome(item.score),
+      );
+      if (settledResults.length === 0) {
+        throw new ApiError(
+          'no_settled_matches',
+          'Aucun match n’a de résultat : annulez le concours pour rembourser les frais d’entrée',
+          409,
+        );
+      }
+      const entryRows = await client.query(
+        `select pe.*, u.display_name, u.phone
+           from pronostic_entries pe
+           join users u on u.id = pe.user_id
+          where pe.contest_id = $1`,
+        [row.id],
+      );
+      const rawEntries = entryRows.rows.map((entryRow) =>
+        this._mapPronosticEntry(entryRow, { withUser: true }),
+      );
+      const ranked = pronostics.rankEntries(rawEntries, results);
+      const prizePool = Number(row.prize_pool_gnf);
+      const payouts = pronostics.computePayouts(prizePool, ranked);
+      for (const payout of payouts) {
+        const entry = rawEntries.find((item) => item.id === payout.entryId);
+        if (!entry || payout.amountGNF <= 0) continue;
+        const key = `pronostic_prize:${row.id}:${entry.userId}`;
+        const existing = await this._findTransactionByKey(
+          client,
+          entry.userId,
+          key,
+        );
+        let transactionId = existing?.id ?? null;
+        if (!existing) {
+          const insertedTx = await client.query(
+            `insert into transactions
+               (id, user_id, kind, amount_gnf, status, reference, idempotency_key, settled_at)
+             values ($1, $2, 'pronostic_prize', $3::bigint, 'completed', $4, $5, $6)
+             returning id`,
+            [newId('tx'), entry.userId, payout.amountGNF, row.id, key, now],
+          );
+          transactionId = insertedTx.rows[0].id;
+          await client.query(
+            `update wallets
+                set balance_gnf = balance_gnf + $1::bigint, updated_at = now()
+              where user_id = $2`,
+            [payout.amountGNF, entry.userId],
+          );
+        }
+        await client.query(
+          `update pronostic_entries
+              set payout_gnf = $2::bigint, payout_transaction_id = $3
+            where id = $1`,
+          [entry.id, payout.amountGNF, transactionId],
+        );
+      }
+      for (const item of ranked) {
+        await client.query(
+          `update pronostic_entries
+              set points = $2, correct_count = $3, rank_position = $4
+            where id = $1`,
+          [item.id, item.points, item.correctCount, item.rank],
+        );
+      }
+      const updated = await client.query(
+        `update pronostic_contests
+            set status = 'settled', settled_at = $2
+          where id = $1
+          returning *`,
+        [row.id, now],
+      );
+      return {
+        contest: await this._pronosticContestViewIn(client, updated.rows[0], {
+          now: now.getTime(),
+        }),
+        payouts,
+        entriesCount: rawEntries.length,
+        totalPaidGNF: payouts.reduce((sum, payout) => sum + payout.amountGNF, 0),
+        prizePoolGNF: prizePool,
+      };
+    });
+  }
+
+  async cancelPronosticContest(contestId) {
+    return withTransaction(this.pool, async (client) => {
+      const found = await client.query(
+        'select * from pronostic_contests where id = $1 for update',
+        [String(contestId ?? '')],
+      );
+      if (!found.rowCount) {
+        throw new ApiError('contest_not_found', 'Concours inconnu', 404);
+      }
+      const row = found.rows[0];
+      if (row.status === 'settled') {
+        throw new ApiError('contest_settled', 'Concours déjà réglé', 409);
+      }
+      if (row.status === 'cancelled') {
+        throw new ApiError('contest_cancelled', 'Concours déjà annulé', 409);
+      }
+      const now = new Date();
+      const fee = Number(row.entry_fee_gnf);
+      const entries = await client.query(
+        `select pe.user_id, pe.transaction_id, t.amount_gnf
+           from pronostic_entries pe
+           left join transactions t on t.id = pe.transaction_id
+          where pe.contest_id = $1`,
+        [row.id],
+      );
+      const refunds = [];
+      let refundedGNF = 0;
+      if (fee > 0) {
+        for (const entry of entries.rows) {
+          const amountGNF =
+            entry.amount_gnf == null ? fee : Math.abs(Number(entry.amount_gnf));
+          if (amountGNF <= 0) continue;
+          const key = `pronostic_refund:${row.id}:${entry.user_id}`;
+          const existing = await this._findTransactionByKey(
+            client,
+            entry.user_id,
+            key,
+          );
+          if (existing) continue;
+          const transactionId = newId('tx');
+          await client.query(
+            `insert into transactions
+               (id, user_id, kind, amount_gnf, status, reference, idempotency_key, settled_at)
+             values ($1, $2, 'pronostic_refund', $3::bigint, 'completed', $4, $5, $6)`,
+            [transactionId, entry.user_id, amountGNF, row.id, key, now],
+          );
+          await client.query(
+            `update wallets
+                set balance_gnf = balance_gnf + $1::bigint, updated_at = now()
+              where user_id = $2`,
+            [amountGNF, entry.user_id],
+          );
+          refundedGNF += amountGNF;
+          refunds.push({
+            userId: entry.user_id,
+            amountGNF,
+            transactionId,
+          });
+        }
+      }
+      const updated = await client.query(
+        `update pronostic_contests
+            set status = 'cancelled', cancelled_at = $2
+          where id = $1
+          returning *`,
+        [row.id, now],
+      );
+      return {
+        contest: await this._pronosticContestViewIn(client, updated.rows[0], {
+          now: now.getTime(),
+        }),
+        refunds,
+        refundedGNF,
+      };
+    });
+  }
+
   // --- Football (paris sportifs) -----------------------------------------
 
   _mapFootballMatch(row) {
@@ -11700,6 +14100,7 @@ async function createStore({
   migrateSchema = true,
   requireKyc = false,
   jackpotRoll = null,
+  challengeCommissionBps = null,
 } = {}) {
   let actualPool = pool;
   if (!actualPool && databaseUrl) {
@@ -11713,12 +14114,21 @@ async function createStore({
   if (actualPool) {
     if (migrateSchema) await migrate(actualPool);
     return {
-      store: new PostgresStore(actualPool, { requireKyc, jackpotRoll }),
+      store: new PostgresStore(actualPool, {
+        requireKyc,
+        jackpotRoll,
+        challengeCommissionBps,
+      }),
       kind: 'postgres',
     };
   }
   return {
-    store: new MemoryStore({ seed, requireKyc, jackpotRoll }),
+    store: new MemoryStore({
+      seed,
+      requireKyc,
+      jackpotRoll,
+      challengeCommissionBps,
+    }),
     kind: 'memory',
   };
 }

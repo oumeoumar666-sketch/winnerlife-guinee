@@ -794,3 +794,90 @@ create table if not exists jackpot_wins (
 
 create index if not exists jackpot_wins_created_idx
   on jackpot_wins (created_at desc);
+
+-- Lot 3 : défis 1v1 P2P sur échecs. Le créateur (blancs) engage sa mise en
+-- premier (`challenge_escrow`), l'adversaire (noirs) l'accepte en engageant la
+-- sienne. Le vainqueur reçoit la cagnotte moins la commission serveur
+-- (`challenge_payout`) ; une nulle ou une annulation rembourse les mises
+-- (`challenge_refund`). Chaque mouvement d'argent est tracé dans `transactions`.
+create table if not exists challenges (
+  id              text primary key,
+  creator_id      text not null references users(id) on delete cascade,
+  opponent_id     text references users(id) on delete cascade,
+  stake_gnf       bigint not null check (stake_gnf >= 100 and stake_gnf <= 500000),
+  per_move_ms     int not null default 60000 check (per_move_ms >= 5000 and per_move_ms <= 600000),
+  commission_bps  int not null default 500 check (commission_bps >= 0 and commission_bps <= 2000),
+  status          text not null default 'open', -- open | playing | finished | cancelled | expired
+  game_id         text,
+  winner_id       text references users(id),
+  result          text, -- creator_win | opponent_win | draw | cancelled | expired
+  payout_gnf      bigint not null default 0 check (payout_gnf >= 0),
+  commission_gnf  bigint not null default 0 check (commission_gnf >= 0),
+  created_tx_id   text references transactions(id),
+  accept_tx_id    text references transactions(id),
+  payout_tx_id    text references transactions(id),
+  created_at      timestamptz not null default now(),
+  accepted_at     timestamptz,
+  finished_at     timestamptz,
+  expires_at      timestamptz not null
+);
+
+create unique index if not exists challenges_game_unique
+  on challenges (game_id) where game_id is not null;
+
+create index if not exists challenges_status_idx
+  on challenges (status, expires_at);
+
+create index if not exists challenges_creator_idx
+  on challenges (creator_id, created_at desc);
+
+create index if not exists challenges_opponent_idx
+  on challenges (opponent_id, created_at desc);
+
+-- Lot 3 : concours de pronostics football. La dotation initiale est fixée par
+-- l'administrateur, puis chaque frais d'entrée vient l'alimenter. Le
+-- classement n'est calculé qu'au règlement, quand tous les matchs du concours
+-- sont réglés ou annulés.
+create table if not exists pronostic_contests (
+  id             text primary key,
+  title          text not null,
+  description    text not null default '',
+  entry_fee_gnf  bigint not null default 0 check (entry_fee_gnf >= 0),
+  prize_pool_gnf bigint not null default 0 check (prize_pool_gnf >= 0),
+  status         text not null default 'open', -- open | closed | settled | cancelled
+  closes_at      timestamptz not null,
+  created_at     timestamptz not null default now(),
+  closed_at      timestamptz,
+  settled_at     timestamptz,
+  cancelled_at   timestamptz
+);
+
+create index if not exists pronostic_contests_status_idx
+  on pronostic_contests (status, closes_at);
+
+create table if not exists pronostic_contest_matches (
+  contest_id  text not null references pronostic_contests(id) on delete cascade,
+  match_id    text not null references football_matches(id),
+  position    int not null,
+  primary key (contest_id, match_id)
+);
+
+create table if not exists pronostic_entries (
+  id                     text primary key,
+  contest_id             text not null references pronostic_contests(id) on delete cascade,
+  user_id                text not null references users(id) on delete cascade,
+  predictions            jsonb not null,
+  points                 int not null default 0,
+  correct_count          int not null default 0,
+  rank_position          int,
+  payout_gnf             bigint not null default 0 check (payout_gnf >= 0),
+  transaction_id         text references transactions(id),
+  payout_transaction_id  text references transactions(id),
+  idempotency_key        text not null,
+  created_at             timestamptz not null default now(),
+  constraint pronostic_entries_contest_user unique (contest_id, user_id),
+  constraint pronostic_entries_user_idempotency unique (user_id, idempotency_key)
+);
+
+create index if not exists pronostic_entries_contest_idx
+  on pronostic_entries (contest_id, created_at asc);

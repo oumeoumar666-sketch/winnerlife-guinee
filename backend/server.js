@@ -63,6 +63,8 @@ const API_PATH_SEGMENTS = new Set([
   'payments',
   'wallet',
   'tournaments',
+  'challenges',
+  'pronostics',
   'casino',
   'football',
   'promo',
@@ -102,6 +104,8 @@ async function buildServer(options = {}) {
     loto: lotoOptions = {},
     // Décision de gain du jackpot injectable (tests déterministes).
     jackpotRoll = null,
+    // Commission des défis 1v1 en points de base (500 = 5 % par défaut).
+    challengeCommissionBps = process.env.CHALLENGE_COMMISSION_BPS ?? null,
     firebase = undefined,
     firebasePublicConfig = undefined,
     // Client Sakitoo SMS. `undefined` = construit depuis l'environnement
@@ -179,7 +183,23 @@ async function buildServer(options = {}) {
     migrateSchema,
     requireKyc,
     jackpotRoll,
+    challengeCommissionBps,
   });
+
+  // Balayage périodique du Lot 3 : expiration des défis ouverts (remboursés)
+  // et clôture des concours de pronostics arrivés à échéance.
+  const sweepLot3 = async () => {
+    try {
+      const [challengeSweep, contestSweep] = await Promise.all([
+        store.expireOpenChallenges(),
+        store.closeDuePronosticContests(),
+      ]);
+      return { challenges: challengeSweep, contests: contestSweep };
+    } catch (error) {
+      console.error('[lot3] balayage périodique impossible :', error);
+      return null;
+    }
+  };
 
   // --- Paiements automatiques --------------------------------------------
   // Priorité au proxy vers le service Python `payments/` s'il est configuré
@@ -283,8 +303,50 @@ async function buildServer(options = {}) {
     token: process.env.AI_SERVICE_TOKEN ?? null,
   });
 
+  // Les parties sont arbitrées par le serveur : le client propose un chemin
+  // de coup, le serveur décide s'il est légal et qui a gagné. Créé avant l'API
+  // pour que les défis 1v1 puissent ouvrir leur partie d'échecs.
+  const games = new GameManager({
+    perMoveMs: Number(process.env.MOVE_TIME_MS || 60_000),
+    persist: (state) => store.recordGame(state),
+  });
+
+  // Règlement automatique des défis à la fin de leur partie d'échecs. Le
+  // listener ne bloque jamais le jeu et le store est idempotent.
+  games.subscribe((event) => {
+    if (event?.type !== 'finished') return;
+    Promise.resolve()
+      .then(() =>
+        store.settleChallengeByGame({
+          gameId: event.gameId,
+          result: event.result,
+        }),
+      )
+      .catch((error) =>
+        console.error('[challenges] règlement du défi impossible :', error),
+      );
+  });
+
+  // Reprise après redémarrage : les parties non terminées sont rechargées
+  // depuis la base avec une horloge neuve. Sans cela, un redéploiement Render
+  // effacerait toutes les parties en cours.
+  try {
+    const active = await store.listActiveGames();
+    let restored = 0;
+    for (const saved of active) {
+      if (games.restore(saved)) restored += 1;
+    }
+    if (restored > 0) {
+      console.log(`[games] ${restored} partie(s) reprise(s) après redémarrage.`);
+    }
+  } catch (error) {
+    // La reprise ne doit jamais empêcher le serveur de démarrer.
+    console.error('[games] reprise impossible :', error);
+  }
+
   const api = createApi({
     store,
+    games,
     adminToken,
     sms: smsSender,
     email: emailSender,
@@ -310,30 +372,6 @@ async function buildServer(options = {}) {
   // Derrière Render, Caddy ou un autre proxy de confiance, req.ip doit être
   // l'adresse réelle du client pour le journal d'audit.
   if (process.env.TRUST_PROXY === '1') app.set('trust proxy', 1);
-
-  // Les parties sont arbitrées par le serveur : le client propose un chemin
-  // de coup, le serveur décide s'il est légal et qui a gagné.
-  const games = new GameManager({
-    perMoveMs: Number(process.env.MOVE_TIME_MS || 60_000),
-    persist: (state) => store.recordGame(state),
-  });
-
-  // Reprise après redémarrage : les parties non terminées sont rechargées
-  // depuis la base avec une horloge neuve. Sans cela, un redéploiement Render
-  // effacerait toutes les parties en cours.
-  try {
-    const active = await store.listActiveGames();
-    let restored = 0;
-    for (const saved of active) {
-      if (games.restore(saved)) restored += 1;
-    }
-    if (restored > 0) {
-      console.log(`[games] ${restored} partie(s) reprise(s) après redémarrage.`);
-    }
-  } catch (error) {
-    // La reprise ne doit jamais empêcher le serveur de démarrer.
-    console.error('[games] reprise impossible :', error);
-  }
 
   // Le jeu d'échecs peut être fermé depuis Gestion WinnerLife : on refuse
   // alors toute lecture/écriture de partie. La maintenance globale est déjà
@@ -474,12 +512,18 @@ async function buildServer(options = {}) {
   await lotoRunner.boot();
   lotoRunner.start();
 
+  // Lots 3 : premier balayage au démarrage puis toutes les 60 secondes.
+  await sweepLot3();
+  const lot3SweepTimer = setInterval(sweepLot3, 60_000);
+  if (typeof lot3SweepTimer.unref === 'function') lot3SweepTimer.unref();
+
   // Planificateur de l'agrégateur interne : rappels backend en attente,
   // rapprochement périodique et expiration des dépôts non payés. Sans effet
   // si l'agrégateur est désactivé ou incomplet (repli manuel).
   if (paymentsAggregator) paymentsAggregator.startScheduler();
 
   server.on('close', () => {
+    clearInterval(lot3SweepTimer);
     aviatorRunner.dispose();
     virtualLeagueRunner.dispose();
     lotoRunner.dispose();

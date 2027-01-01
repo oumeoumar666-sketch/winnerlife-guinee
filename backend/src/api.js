@@ -12,6 +12,8 @@ const football = require('./football');
 const jackpot = require('./jackpot');
 const loto = require('./loto');
 const virtualLeagueRules = require('./virtual_league');
+const challenges = require('./challenges');
+const pronostics = require('./pronostics');
 const { toAutoCashoutCents } = require('./aviator');
 const { loginSmsMessage } = require('./sms');
 const {
@@ -324,6 +326,20 @@ function serializeTournament(tournament) {
   };
 }
 
+function serializeChallenge(challenge) {
+  return challenges.serializeChallenge(challenge);
+}
+
+function serializePronosticContest(contest) {
+  return pronostics.serializeContest(contest, {
+    serializeMatch: football.serializeFootballMatch,
+  });
+}
+
+function serializePronosticEntry(entry, options = {}) {
+  return pronostics.serializeEntry(entry, options);
+}
+
 /** Dossier KYC exposé au joueur ou à l'administrateur : jamais la pièce jointe. */
 function serializeKyc(submission) {
   if (!submission) return null;
@@ -473,6 +489,9 @@ function createApi({
   // Jeton partagé avec le service Python (PAYMENTS_SERVICE_TOKEN) : protège
   // les routes internes /internal/payments/... appelées par l'agrégateur.
   paymentsServiceToken = null,
+  // Gestionnaire des parties (échecs) : requis pour ouvrir la partie d'un défi
+  // accepté. Null dans les tests qui ne montent que le routeur HTTP.
+  games = null,
   // Verrouillage des échecs d'authentification : `false` désactive les
   // compteurs, un objet `{ windowMs, max }` les ajuste.
   authRateLimit = undefined,
@@ -495,6 +514,8 @@ function createApi({
     'payments',
     'wallet',
     'tournaments',
+    'challenges',
+    'pronostics',
     'casino',
     'football',
     'promo',
@@ -606,6 +627,22 @@ function createApi({
         });
       }
       req.user = user;
+      return next();
+    } catch (error) {
+      return next(error);
+    }
+  };
+
+  /** Identifie le joueur s'il fournit un jeton valide, sans l'exiger. */
+  const optionalAuth = async (req, res, next) => {
+    try {
+      const header = req.get('authorization') ?? '';
+      const token = header.toLowerCase().startsWith('bearer ')
+        ? header.slice(7).trim()
+        : null;
+      if (!token) return next();
+      const user = await store.findUserByToken(token);
+      if (user && !user.blocked) req.user = user;
       return next();
     } catch (error) {
       return next(error);
@@ -742,6 +779,9 @@ function createApi({
     '/casino/config',
     '/casino/jackpot',
     '/casino/loto/state',
+    '/challenges/config',
+    '/pronostics/config',
+    '/pronostics',
   ]);
 
   router.use(async (req, res, next) => {
@@ -782,6 +822,8 @@ function createApi({
     jackpot: 'Jackpot progressif',
     chess: 'Échecs',
     tournaments: 'Tournois',
+    challenges: 'Défis 1v1',
+    pronostics: 'Concours de pronostics',
   };
 
   /** Refuse l'action quand l'administrateur a désactivé le jeu concerné. */
@@ -2236,6 +2278,188 @@ function createApi({
     }
   });
 
+  // --- Défis 1v1 P2P sur échecs (Lot 3) ----------------------------------
+
+  /** Ouvre la partie d'échecs d'un défi accepté, avec compensation en cas d'échec. */
+  const ensureChallengeGame = async (challenge) => {
+    if (!challenge?.gameId) return null;
+    if (!games) {
+      try {
+        await store.refundAcceptedChallenge({
+          challengeId: challenge.id,
+          gameId: challenge.gameId,
+        });
+      } catch (error) {
+        console.error('[challenges] remboursement impossible :', error);
+      }
+      throw new ApiError(
+        'games_unavailable',
+        'Le service des parties est momentanément indisponible',
+        503,
+      );
+    }
+    if (games.hasGame(challenge.gameId)) {
+      return games.getGame(challenge.gameId);
+    }
+    if (challenge.status !== 'playing') return null;
+    try {
+      return games.createGame({
+        gameId: challenge.gameId,
+        gameType: 'chess',
+        whiteUserId: challenge.creatorId,
+        blackUserId: challenge.opponentId,
+        perMoveMs: challenge.perMoveMs,
+      });
+    } catch (error) {
+      try {
+        await store.refundAcceptedChallenge({
+          challengeId: challenge.id,
+          gameId: challenge.gameId,
+        });
+      } catch (refundError) {
+        console.error('[challenges] remboursement impossible :', refundError);
+      }
+      throw new ApiError(
+        error?.code ?? 'challenge_game_failed',
+        error?.message ?? 'Impossible de démarrer la partie du défi',
+        error?.httpStatus ?? 503,
+      );
+    }
+  };
+
+  router.get('/challenges/config', (req, res) => {
+    res.json({ success: true, ...store.getChallengeConfig() });
+  });
+
+  router.get(
+    '/challenges',
+    requireAuth,
+    requireGame('challenges'),
+    async (req, res, next) => {
+      try {
+        const [open, mine, balanceGNF] = await Promise.all([
+          store.listOpenChallenges({
+            excludeUserId: req.user.id,
+            limit: req.query.limit,
+          }),
+          store.listUserChallenges(req.user.id, { limit: req.query.limit }),
+          store.getWallet(req.user.id),
+        ]);
+        res.json({
+          success: true,
+          config: store.getChallengeConfig(),
+          open: open.map(serializeChallenge),
+          mine: mine.map(serializeChallenge),
+          balanceGNF,
+        });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.get(
+    '/challenges/:id',
+    requireAuth,
+    requireGame('challenges'),
+    async (req, res, next) => {
+      try {
+        const challenge = await store.getChallenge(req.params.id);
+        res.json({ success: true, challenge: serializeChallenge(challenge) });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.post(
+    '/challenges',
+    requireAuth,
+    requireGame('challenges'),
+    requireGame('chess'),
+    async (req, res, next) => {
+      try {
+        const result = await store.createChallenge({
+          creatorId: req.user.id,
+          stakeGNF: req.body?.stakeGNF,
+          perMoveMs: req.body?.perMoveMs,
+          idempotencyKey: requiredIdempotencyKeyOf(req),
+        });
+        res.status(result.duplicated ? 200 : 201).json({
+          success: true,
+          duplicated: result.duplicated,
+          challenge: serializeChallenge(result.challenge),
+          transaction: serializeTransaction(result.transaction),
+          balanceGNF: result.balanceGNF,
+          newBalanceGNF: result.balanceGNF,
+          message: result.duplicated
+            ? 'Défi déjà créé'
+            : 'Défi créé : en attente d’un adversaire',
+        });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.post(
+    '/challenges/:id/accept',
+    requireAuth,
+    requireGame('challenges'),
+    requireGame('chess'),
+    async (req, res, next) => {
+      try {
+        const result = await store.acceptChallenge({
+          challengeId: req.params.id,
+          userId: req.user.id,
+          idempotencyKey: requiredIdempotencyKeyOf(req),
+        });
+        const game = await ensureChallengeGame(result.challenge);
+        res.status(result.duplicated ? 200 : 201).json({
+          success: true,
+          duplicated: result.duplicated,
+          challenge: serializeChallenge(result.challenge),
+          gameId: result.challenge.gameId ?? null,
+          game: game ?? null,
+          transaction: serializeTransaction(result.transaction),
+          balanceGNF: result.balanceGNF,
+          newBalanceGNF: result.balanceGNF,
+          message: result.duplicated
+            ? 'Défi déjà accepté'
+            : 'Défi accepté : la partie commence',
+        });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  // Annulation d'un défi ouvert : le remboursement créateur reste possible
+  // même si le jeu a été coupé entre-temps.
+  router.post(
+    '/challenges/:id/cancel',
+    requireAuth,
+    async (req, res, next) => {
+      try {
+        const result = await store.cancelChallenge({
+          challengeId: req.params.id,
+          userId: req.user.id,
+        });
+        res.json({
+          success: true,
+          challenge: serializeChallenge(result.challenge),
+          transaction: serializeTransaction(result.transaction),
+          refundedGNF: result.refundedGNF,
+          balanceGNF: result.balanceGNF,
+          newBalanceGNF: result.balanceGNF,
+          message: 'Défi annulé et mise remboursée',
+        });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
   // --- Casino -------------------------------------------------------------
 
   router.get('/casino/config', (req, res) => {
@@ -3067,6 +3291,125 @@ function createApi({
     },
   );
 
+  // --- Concours de pronostics football (Lot 3) ---------------------------
+
+  router.get('/pronostics/config', (req, res) => {
+    res.json({ success: true, ...pronostics.publicConfig() });
+  });
+
+  router.get(
+    '/pronostics',
+    requireGame('pronostics'),
+    async (req, res, next) => {
+      try {
+        const contests = await store.listPronosticContests({
+          status: req.query.status ?? null,
+          limit: req.query.limit,
+        });
+        res.json({
+          success: true,
+          config: pronostics.publicConfig(),
+          contests: contests.map(serializePronosticContest),
+        });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.get(
+    '/pronostics/mine',
+    requireAuth,
+    requireGame('pronostics'),
+    async (req, res, next) => {
+      try {
+        const entries = await store.listMyPronosticEntries(req.user.id, {
+          limit: req.query.limit,
+        });
+        const balanceGNF = await store.getWallet(req.user.id);
+        res.json({
+          success: true,
+          entries: entries.map((entry) => ({
+            ...serializePronosticEntry(entry),
+            contestStatus: entry.contestStatus,
+            contestTitle: entry.contestTitle,
+          })),
+          balanceGNF,
+        });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.get(
+    '/pronostics/:id',
+    requireGame('pronostics'),
+    optionalAuth,
+    async (req, res, next) => {
+      try {
+        const contest = await store.getPronosticContest(req.params.id);
+        let myEntry = null;
+        if (req.user) {
+          const entry = await store.getPronosticEntry({
+            contestId: contest.id,
+            userId: req.user.id,
+          });
+          myEntry = entry ? serializePronosticEntry(entry) : null;
+        }
+        // Les pronostics des autres joueurs ne sont dévoilés qu'après le
+        // règlement : avant, seul le sien est visible.
+        const settled = contest.status === 'settled';
+        const leaderboard = settled
+          ? (await store.listPronosticEntries(contest.id)).map((entry) =>
+              serializePronosticEntry(entry),
+            )
+          : [];
+        res.json({
+          success: true,
+          config: pronostics.publicConfig(),
+          contest: serializePronosticContest(contest),
+          myEntry,
+          leaderboard,
+        });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.post(
+    '/pronostics/:id/entries',
+    requireAuth,
+    requireGame('pronostics'),
+    async (req, res, next) => {
+      try {
+        const result = await store.enterPronosticContest({
+          contestId: req.params.id,
+          userId: req.user.id,
+          predictions: req.body?.predictions,
+          idempotencyKey: requiredIdempotencyKeyOf(req),
+        });
+        res.status(result.duplicated ? 200 : 201).json({
+          success: true,
+          duplicated: result.duplicated,
+          contest: serializePronosticContest(result.contest),
+          entry: serializePronosticEntry(result.entry),
+          transaction: result.transaction
+            ? serializeTransaction(result.transaction)
+            : null,
+          balanceGNF: result.balanceGNF,
+          newBalanceGNF: result.balanceGNF,
+          message: result.duplicated
+            ? 'Bulletin déjà enregistré'
+            : 'Bulletin enregistré',
+        });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
   // Code promo : un joueur connecté saisit un code actif pour recevoir un
   // crédit unique sur son portefeuille (journalisé en `promo_code`).
   router.post('/promo/redeem', requireAuth, async (req, res, next) => {
@@ -3566,6 +3909,183 @@ function createApi({
       next(error);
     }
   });
+
+  // --- Administration : défis 1v1 et concours de pronostics (Lot 3) -------
+
+  router.get('/admin/challenges', requireAdmin, async (req, res, next) => {
+    try {
+      const list = await store.listAllChallenges({
+        status: req.query.status ?? null,
+        limit: req.query.limit,
+      });
+      res.json({
+        success: true,
+        config: store.getChallengeConfig(),
+        challenges: list.map(serializeChallenge),
+      });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.get('/admin/challenges/:id', requireAdmin, async (req, res, next) => {
+    try {
+      const challenge = await store.getChallenge(req.params.id);
+      res.json({ success: true, challenge: serializeChallenge(challenge) });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.get('/admin/pronostics', requireAdmin, async (req, res, next) => {
+    try {
+      const contests = await store.listPronosticContests({
+        status: req.query.status ?? null,
+        limit: req.query.limit,
+        includeCancelled: true,
+      });
+      res.json({
+        success: true,
+        config: pronostics.publicConfig(),
+        contests: contests.map(serializePronosticContest),
+      });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post(
+    '/admin/pronostics',
+    requireAdmin,
+    auditAdmin('pronostic.create', 'pronostic_contest'),
+    async (req, res, next) => {
+      try {
+        const contest = await store.createPronosticContest(req.body ?? {});
+        if (res.locals.audit) res.locals.audit.targetId = contest.id;
+        await recordAudit(req, res, {
+          statusCode: 201,
+          details: {
+            title: contest.title,
+            entryFeeGnf: contest.entryFeeGnf,
+            prizePoolGnf: contest.prizePoolGnf,
+            closesAt: iso(contest.closesAt),
+            matches: contest.matches.map((match) => match.id),
+          },
+        });
+        res.status(201).json({
+          success: true,
+          contest: serializePronosticContest(contest),
+          message: 'Concours de pronostics créé',
+        });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.get('/admin/pronostics/:id', requireAdmin, async (req, res, next) => {
+    try {
+      const contest = await store.getPronosticContest(req.params.id);
+      const entries = await store.listPronosticEntries(contest.id);
+      res.json({
+        success: true,
+        config: pronostics.publicConfig(),
+        contest: serializePronosticContest(contest),
+        entries: entries.map((entry) =>
+          serializePronosticEntry(entry, { admin: true }),
+        ),
+      });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post(
+    '/admin/pronostics/:id/close',
+    requireAdmin,
+    auditAdmin('pronostic.close', 'pronostic_contest'),
+    async (req, res, next) => {
+      try {
+        const result = await store.closePronosticContest(req.params.id);
+        await recordAudit(req, res, {
+          details: {
+            status: result.contest.status,
+            duplicated: result.duplicated,
+          },
+        });
+        res.json({
+          success: true,
+          duplicated: result.duplicated,
+          contest: serializePronosticContest(result.contest),
+          message: result.duplicated
+            ? 'Concours déjà clôturé'
+            : 'Concours clôturé',
+        });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.post(
+    '/admin/pronostics/:id/settle',
+    requireAdmin,
+    auditAdmin('pronostic.settle', 'pronostic_contest'),
+    async (req, res, next) => {
+      try {
+        const result = await store.settlePronosticContest(req.params.id);
+        await recordAudit(req, res, {
+          details: {
+            entriesCount: result.entriesCount,
+            prizePoolGNF: result.prizePoolGNF,
+            totalPaidGNF: result.totalPaidGNF,
+            payouts: result.payouts.map((payout) => ({
+              userId: payout.userId,
+              rank: payout.rank,
+              amountGNF: payout.amountGNF,
+            })),
+          },
+        });
+        res.json({
+          success: true,
+          contest: serializePronosticContest(result.contest),
+          payouts: result.payouts,
+          entriesCount: result.entriesCount,
+          prizePoolGNF: result.prizePoolGNF,
+          totalPaidGNF: result.totalPaidGNF,
+          message: 'Concours réglé et prix versés',
+        });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.post(
+    '/admin/pronostics/:id/cancel',
+    requireAdmin,
+    auditAdmin('pronostic.cancel', 'pronostic_contest'),
+    async (req, res, next) => {
+      try {
+        const result = await store.cancelPronosticContest(req.params.id);
+        await recordAudit(req, res, {
+          details: {
+            refunds: result.refunds.length,
+            refundedGNF: result.refundedGNF,
+          },
+        });
+        res.json({
+          success: true,
+          contest: serializePronosticContest(result.contest),
+          refunds: result.refunds,
+          refundedGNF: result.refundedGNF,
+          message: 'Concours annulé et frais d’entrée remboursés',
+        });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
 
   // --- Administration : paris sportifs football ---------------------------
 

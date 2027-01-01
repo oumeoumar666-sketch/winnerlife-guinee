@@ -79,6 +79,13 @@ function cleanPerMove(value, fallback = DEFAULT_PER_MOVE_MS) {
   return Math.min(Math.round(number), MAX_PER_MOVE_MS);
 }
 
+/** Identifiant de partie imposé par un appelant (défi, tournoi…). */
+function cleanGameId(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return /^[A-Za-z0-9_-]{3,128}$/.test(trimmed) ? trimmed : null;
+}
+
 class GameManager {
   /**
    * @param {object} options
@@ -144,9 +151,16 @@ class GameManager {
     whiteUserId = null,
     blackUserId = null,
     perMoveMs,
+    gameId = null,
   } = {}) {
     return this.publicState(
-      this._createSession({ gameType, whiteUserId, blackUserId, perMoveMs }),
+      this._createSession({
+        gameType,
+        whiteUserId,
+        blackUserId,
+        perMoveMs,
+        gameId,
+      }),
     );
   }
 
@@ -155,6 +169,7 @@ class GameManager {
     whiteUserId = null,
     blackUserId = null,
     perMoveMs,
+    gameId = null,
     rematchOf = null,
   } = {}) {
     // Une partie expirée ne doit pas empêcher d'en créer une nouvelle.
@@ -175,7 +190,17 @@ class GameManager {
       );
     }
 
-    const id = `game_${crypto.randomUUID()}`;
+    let id = `game_${crypto.randomUUID()}`;
+    if (gameId !== null && gameId !== undefined && gameId !== '') {
+      const requested = cleanGameId(gameId);
+      if (!requested) {
+        throw new GameError('Identifiant de partie invalide.', 'invalid_game_id');
+      }
+      if (this._sessions.has(requested)) {
+        throw new GameError('Cette partie existe déjà.', 'game_exists', 409);
+      }
+      id = requested;
+    }
     const session = {
       id,
       gameType: type,
@@ -607,6 +632,11 @@ class GameManager {
     this.pruneExpired();
     const session = this._require(gameId);
     return this.publicState(session);
+  }
+
+  /** Indique si une partie est connue du gestionnaire (sans lever d'erreur). */
+  hasGame(gameId) {
+    return this._sessions.has(String(gameId ?? ''));
   }
 
   /** Parties d'un joueur, de la plus récente à la plus ancienne. */

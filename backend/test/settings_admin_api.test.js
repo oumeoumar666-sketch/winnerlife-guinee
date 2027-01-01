@@ -27,6 +27,8 @@ const DEFAULT_GAMES = {
   jackpot: true,
   football: true,
   tournaments: true,
+  challenges: true,
+  pronostics: true,
 };
 
 const TINY_PNG = Buffer.from(
@@ -420,6 +422,8 @@ function suite(name, options) {
         jackpot: false,
         football: false,
         tournaments: false,
+        challenges: false,
+        pronostics: false,
       };
 
       // Une manche Mines ouverte avant la coupure doit rester soldable.
