@@ -33,6 +33,8 @@ WinnerLife — le sport, les jeux et les défis de Guinée, dans une seule app.
 ✓ Échecs EN LIGNE : 1 contre 1, salons à code, tournois, classement
 ✓ Casino : Aviator, roulette, machine à sous, Mines, Plinko, Roue de la fortune, Penalty Kick
 ✓ Ligue virtuelle WinnerLife (4 matchs simulés toutes les 3 minutes), Loto / Tombola (2 tirages par jour, vérifiables), Jackpot progressif commun
+✓ Défis 1v1 aux échecs avec mise : le vainqueur empoche la cagnotte (nulle remboursée)
+✓ Concours de pronostics football : pronostiquez le 1/X/2 et gagnez la dotation
 ✓ Tournois et classements en GNF
 ✓ Portefeuille Orange Money : dépôt et retrait, vérification KYC
 ✓ Connexion e-mail / mot de passe (Firebase)

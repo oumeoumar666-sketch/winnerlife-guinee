@@ -39,6 +39,13 @@ Application Flutter de jeux multijoueur et de tournois en francs guinéens
   virtuelle WinnerLife** (4 matchs simulés toutes les 3 minutes), **Loto /
   Tombola** (deux tirages par jour vérifiables) et **Jackpot progressif**
   commun, tirages et paiements calculés côté serveur ;
+- **Défis 1v1 sur échecs** : les deux joueurs engagent la même mise (100 à
+  500 000 GNF), le serveur séquestre les mises et verse la cagnotte au vainqueur
+  (moins 5 % de commission par défaut), nulle remboursée, expiration à 24 h ;
+- **Concours de pronostics football** : l'administrateur compose un concours de
+  1 à 20 matchs, les joueurs pronostiquent le 1/X/2 avant la clôture (3 points
+  par pronostic exact), le serveur répartit la dotation selon le classement et
+  ne publie le classement qu'une fois le concours réglé ;
 - Aviator en temps réel (Socket.IO) : manche, multiplicateur et paris des
   joueurs diffusés en direct, encaissement automatique personnalisé, mise
   automatique à chaque manche et historique des crashs, avec secours HTTP ;
@@ -55,10 +62,10 @@ Application Flutter de jeux multijoueur et de tournois en francs guinéens
   d'échecs se jouent dans le jeu Échecs ; aucun espace administrateur dans
   l'application joueur, la gestion reste dans le client séparé
   `StudioProjects/gestion` ;
-- interface « Nuit d'Or » : fond nocturne, accents dorés et onze univers
+- interface « Nuit d'Or » : fond nocturne, accents dorés et treize univers
   illustrés (roulette, échecs, Aviator, machine à sous, Mines, Plinko, Roue de
   la fortune, Penalty Kick, Ligue WinnerLife, Loto / Tombola, Jackpot
-  progressif) ; l'accueil lit
+  progressif, Défis 1v1 et Concours de pronostics) ; l'accueil lit
   `/api/settings/public` et s'adapte aux décisions de Gestion WinnerLife :
   écran de maintenance avec message et bouton « Réessayer », bandeau
   d'annonce, jeux désactivés masqués (y compris les raccourcis et bandeaux
@@ -103,6 +110,8 @@ lib/
 │   └── settings_screen.dart
 ├── game/                      # moteurs et plateaux (échecs en ligne)
 ├── casino/                    # roulette, slots, Aviator, Mines, Plinko, Roue, Penalty, Ligue, Loto, Jackpot
+├── challenges/                # défis 1v1 P2P sur échecs (mise, acceptation, partie)
+├── pronostics/                # concours de pronostics football (liste, bulletin 1/X/2, classement)
 ├── football/                  # paris sportifs : liste, fiche match, modèles
 ├── theme/app_theme.dart       # palette « Nuit d'Or » et thème Material 3
 ├── widgets/                   # cartes d'univers, preuve sociale, dialogues, badges
@@ -531,6 +540,57 @@ admin du backend, qui reste l'autorité sur les cotes, soldes et gains ; il se
 pilote dans Gestion WinnerLife (écran **IA autonome** : état, pause/reprise,
 scan manuel, dernier cycle, réglages et garde-fous, journal des actions et
 événements). Voir `ai/README.md` et `backend/README.md`.
+
+## Défis 1v1 et concours de pronostics
+
+Les deux modes sont accessibles depuis l'accueil et l'écran **Jeux** (cartes
+**Défis 1v1** et **Concours de pronostics**), et se pilotent dans Gestion
+WinnerLife (réglages des jeux `challenges` et `pronostics`, écrans dédiés).
+
+**Défis 1v1 sur échecs** (`lib/challenges/challenges_screen.dart`) : un joueur
+choisit une mise (100 à 500 000 GNF) et un temps par coup (5 s à 10 min, 1 min
+par défaut) et crée un défi public ; sa mise est débitée et mise sous séquestre
+par le serveur. Le premier adversaire qui accepte voit sa propre mise débitée et
+le serveur crée la partie d'échecs (créateur = blancs, adversaire = noirs) ;
+l'écran ouvre directement la partie en ligne. Le vainqueur reçoit la cagnotte
+(2 × mise) moins la commission (5 % par défaut, plafonnée à 20 %) ; en cas de
+nulle, les deux mises sont intégralement remboursées ; un défi non accepté
+expire au bout de 24 h et rembourse le créateur. Le créateur peut aussi
+annuler son défi tant qu'il est ouvert. Tous les mouvements passent par le
+journal `transactions` (`challenge_escrow`, `challenge_payout`,
+`challenge_refund`) avec des clés d'idempotence déterministes.
+
+**Concours de pronostics football** (`lib/pronostics/pronostics_screen.dart`,
+`pronostic_detail_screen.dart`) : l'administrateur compose un concours de 1 à
+20 matchs de football encore ouverts aux paris, avec un titre, une description
+facultative, des frais d'entrée (0 à 100 000 GNF) et une dotation (0 à
+100 000 000 GNF). Les joueurs pronostiquent le 1/X/2 de chaque match avant la
+clôture (inscription débitée en `pronostic_entry`, solde vérifié par le
+serveur). Après clôture et règlement de tous les matchs, le serveur calcule
+3 points par pronostic exact, départage les ex æquo par le bulletin le plus
+ancien puis l'identifiant du joueur, ignore les matchs annulés et répartit la
+dotation (100 % pour un joueur, 60/40 pour deux, 50/30/20 pour trois et plus ;
+le reste éventuel revient au premier) en `pronostic_prize`. Le classement et
+les bulletins des autres joueurs ne sont exposés qu'une fois le concours réglé.
+En cas d'annulation, chaque frais d'entrée est remboursé (`pronostic_refund`).
+
+| Route | Accès | Rôle |
+| --- | --- | --- |
+| `GET /api/challenges/config` | public | Bornes de mise, temps par coup, TTL et commission des défis. |
+| `GET /api/challenges` | joueur | Configuration, défis ouverts des autres joueurs, mes défis et solde. |
+| `GET /api/challenges/:id` | joueur | Détail d'un défi. |
+| `POST /api/challenges` | joueur | Crée un défi : `{ stakeGNF, perMoveMs? }` + `Idempotency-Key` obligatoire. |
+| `POST /api/challenges/:id/accept` | joueur | Accepte un défi ouvert : débite la mise, crée la partie et renvoie `gameId` + `Idempotency-Key` obligatoire. |
+| `POST /api/challenges/:id/cancel` | joueur (créateur) | Annule un défi encore ouvert et rembourse la mise. |
+| `GET /api/pronostics/config` | public | Nombre de matchs, frais maximum, points par exact et barème de répartition. |
+| `GET /api/pronostics` | public | Concours publiés (`status`, `limit`) avec frais, dotation et matchs. |
+| `GET /api/pronostics/mine` | joueur | Mes bulletins (statut et titre du concours) et solde. |
+| `GET /api/pronostics/:id` | public (jeton optionnel) | Détail du concours, mon bulletin et classement (vide avant règlement). |
+| `POST /api/pronostics/:id/entries` | joueur | Dépose un bulletin : `{ predictions: { matchId: "home" \| "draw" \| "away" } }` + `Idempotency-Key` obligatoire. |
+
+Les routes d'administration correspondantes sont décrites dans
+`backend/README.md` (supervision des défis, création/clôture/règlement/
+annulation des concours avec audit `pronostic.*`).
 
 ## Vérification d'identité (KYC)
 
