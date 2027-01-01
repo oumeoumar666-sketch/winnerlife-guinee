@@ -29,6 +29,8 @@ class PublicAppConfig {
     'jackpot',
     'football',
     'tournaments',
+    'challenges',
+    'pronostics',
   ];
 
   final bool maintenanceEnabled;

@@ -482,6 +482,8 @@ void main() {
               'jackpot': false,
               'chess': false,
               'tournaments': false,
+              'challenges': false,
+              'pronostics': false,
             },
           ),
         );

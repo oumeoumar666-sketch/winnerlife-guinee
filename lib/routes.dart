@@ -27,6 +27,9 @@ class AppRoutes {
   static const String loto = '/games/loto';
   static const String jackpot = '/games/jackpot';
   static const String football = '/games/football';
+  static const String challenges = '/games/challenges';
+  static const String pronostics = '/games/pronostics';
+  static const String pronostic = '/games/pronostics/contest';
   static const String gdevelop = '/games/gdevelop';
 }
 

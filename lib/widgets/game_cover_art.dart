@@ -31,6 +31,8 @@ class GameCoverArt extends StatelessWidget {
       'virtual' => const _VirtualCoverPainter(),
       'loto' => const _LotoCoverPainter(),
       'jackpot' => const _JackpotCoverPainter(),
+      'challenges' => const _ChallengesCoverPainter(),
+      'pronostics' => const _PronosticsCoverPainter(),
       _ => null,
     };
 
@@ -1137,4 +1139,222 @@ class _JackpotCoverPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _JackpotCoverPainter oldDelegate) => false;
+}
+
+/// Défis 1v1 : deux joueurs, un échiquier et un trophée en or.
+class _ChallengesCoverPainter extends CustomPainter {
+  const _ChallengesCoverPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final rect = Offset.zero & size;
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF0D1B33), Color(0xFF1E2A45), Color(0xFF0A0711)],
+        ).createShader(rect),
+    );
+    // Halo central.
+    canvas.drawCircle(
+      Offset(w * 0.5, h * 0.44),
+      h * 0.42,
+      Paint()
+        ..shader = const RadialGradient(
+          colors: [Color(0x4464B5F6), Color(0x0064B5F6)],
+        ).createShader(
+          Rect.fromCircle(center: Offset(w * 0.5, h * 0.44), radius: h * 0.42),
+        ),
+    );
+    // Deux joueurs : bleu (créateur) et or (adversaire).
+    for (final (x, color) in [
+      (0.25, const Color(0xFF64B5F6)),
+      (0.75, const Color(0xFFE9C46A)),
+    ]) {
+      canvas.drawCircle(
+        Offset(w * x, h * 0.27),
+        h * 0.09,
+        Paint()..color = color.withValues(alpha: 0.22),
+      );
+      canvas.drawCircle(
+        Offset(w * x, h * 0.27),
+        h * 0.055,
+        Paint()..color = color,
+      );
+    }
+    // Trophée central.
+    final cup = Path()
+      ..moveTo(w * 0.43, h * 0.15)
+      ..lineTo(w * 0.57, h * 0.15)
+      ..quadraticBezierTo(w * 0.565, h * 0.25, w * 0.50, h * 0.27)
+      ..quadraticBezierTo(w * 0.435, h * 0.25, w * 0.43, h * 0.15)
+      ..close();
+    canvas.drawPath(
+      cup,
+      Paint()..color = const Color(0xFFE9C46A),
+    );
+    canvas.drawRect(
+      Rect.fromCenter(center: Offset(w * 0.5, h * 0.30), width: w * 0.035, height: h * 0.06),
+      Paint()..color = const Color(0xFFC9972E),
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromCenter(center: Offset(w * 0.5, h * 0.345), width: w * 0.14, height: h * 0.028),
+        const Radius.circular(4),
+      ),
+      Paint()..color = const Color(0xFFE9C46A),
+    );
+    // Échiquier stylisé en bas.
+    final boardSize = w * 0.44;
+    final left = (w - boardSize) / 2;
+    final top = h * 0.52;
+    final cell = boardSize / 4;
+    for (var row = 0; row < 4; row += 1) {
+      for (var col = 0; col < 4; col += 1) {
+        final light = (row + col).isEven;
+        canvas.drawRect(
+          Rect.fromLTWH(left + col * cell, top + row * cell, cell, cell),
+          Paint()
+            ..color = light
+                ? const Color(0xFF9C85FF).withValues(alpha: 0.55)
+                : const Color(0xFF120D1B).withValues(alpha: 0.75),
+        );
+      }
+    }
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(left, top, boardSize, boardSize),
+        const Radius.circular(6),
+      ),
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.4
+        ..color = const Color(0xFFE9C46A).withValues(alpha: 0.55),
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _ChallengesCoverPainter oldDelegate) => false;
+}
+
+/// Concours de pronostics : terrain de football et grille 1/X/2.
+class _PronosticsCoverPainter extends CustomPainter {
+  const _PronosticsCoverPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final rect = Offset.zero & size;
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF3B1F33), Color(0xFF7A2F4A), Color(0xFF120D1B)],
+        ).createShader(rect),
+    );
+    // Lignes du terrain.
+    final line = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.5
+      ..color = Colors.white.withValues(alpha: 0.18);
+    final pitch = Rect.fromLTWH(w * 0.10, h * 0.12, w * 0.80, h * 0.52);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(pitch, const Radius.circular(10)),
+      line,
+    );
+    canvas.drawLine(
+      Offset(w * 0.5, pitch.top),
+      Offset(w * 0.5, pitch.bottom),
+      line,
+    );
+    canvas.drawCircle(Offset(w * 0.5, pitch.center.dy), h * 0.10, line);
+    canvas.drawRect(
+      Rect.fromCenter(
+        center: Offset(pitch.left, pitch.center.dy),
+        width: w * 0.10,
+        height: h * 0.18,
+      ),
+      line,
+    );
+    canvas.drawRect(
+      Rect.fromCenter(
+        center: Offset(pitch.right, pitch.center.dy),
+        width: w * 0.10,
+        height: h * 0.18,
+      ),
+      line,
+    );
+    // Ballon.
+    final ballCenter = Offset(w * 0.5, pitch.center.dy);
+    canvas.drawCircle(
+      ballCenter,
+      h * 0.055,
+      Paint()..color = const Color(0xFFF9F4E8),
+    );
+    canvas.drawCircle(
+      ballCenter,
+      h * 0.024,
+      Paint()..color = const Color(0xFF171120),
+    );
+    // Trois cases 1/X/2 : la case du milieu est validée.
+    final chipWidth = w * 0.22;
+    final chipHeight = h * 0.14;
+    final top = h * 0.74;
+    final colors = [
+      const Color(0xFFF06292),
+      const Color(0xFF4ADEA0),
+      const Color(0xFFF06292),
+    ];
+    for (var i = 0; i < 3; i += 1) {
+      final left = w * 0.10 + i * (chipWidth + w * 0.06);
+      final chip = RRect.fromRectAndRadius(
+        Rect.fromLTWH(left, top, chipWidth, chipHeight),
+        const Radius.circular(12),
+      );
+      canvas.drawRRect(
+        chip,
+        Paint()
+          ..color = colors[i].withValues(alpha: i == 1 ? 0.32 : 0.16),
+      );
+      canvas.drawRRect(
+        chip,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.5
+          ..color = colors[i].withValues(alpha: i == 1 ? 0.95 : 0.55),
+      );
+      final center = Offset(left + chipWidth / 2, top + chipHeight / 2);
+      if (i == 1) {
+        final check = Path()
+          ..moveTo(center.dx - w * 0.045, center.dy)
+          ..lineTo(center.dx - w * 0.012, center.dy + h * 0.035)
+          ..lineTo(center.dx + w * 0.05, center.dy - h * 0.035);
+        canvas.drawPath(
+          check,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2.6
+            ..strokeCap = StrokeCap.round
+            ..strokeJoin = StrokeJoin.round
+            ..color = const Color(0xFF4ADEA0),
+        );
+      } else {
+        canvas.drawCircle(
+          center,
+          h * 0.028,
+          Paint()..color = colors[i].withValues(alpha: 0.75),
+        );
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _PronosticsCoverPainter oldDelegate) => false;
 }

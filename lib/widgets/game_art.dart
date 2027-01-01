@@ -122,6 +122,24 @@ const List<GameUniverse> gameUniverses = [
     accent: Color(0xFFFFD54F),
     icon: Icons.workspace_premium_rounded,
   ),
+  GameUniverse(
+    id: 'challenges',
+    title: 'Défis 1v1',
+    subtitle: 'Échecs avec mise : le vainqueur empoche la cagnotte',
+    asset: '',
+    badge: 'DÉFIS',
+    accent: Color(0xFF64B5F6),
+    icon: Icons.emoji_events_rounded,
+  ),
+  GameUniverse(
+    id: 'pronostics',
+    title: 'Pronostics',
+    subtitle: 'Concours 1/X/2 : pronostiquez les matchs et gagnez la dotation',
+    asset: '',
+    badge: 'CONCOURS',
+    accent: Color(0xFFF06292),
+    icon: Icons.quiz_rounded,
+  ),
 ];
 
 GameUniverse gameUniverseById(String id) =>

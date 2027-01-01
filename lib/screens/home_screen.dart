@@ -204,6 +204,14 @@ class _HomeScreenState extends State<HomeScreen> {
     Navigator.pushNamed(context, AppRoutes.jackpot);
   }
 
+  void _openChallenges() {
+    Navigator.pushNamed(context, AppRoutes.challenges);
+  }
+
+  void _openPronostics() {
+    Navigator.pushNamed(context, AppRoutes.pronostics);
+  }
+
   void _openFootball() {
     Navigator.pushNamed(context, AppRoutes.football);
   }
@@ -233,6 +241,10 @@ class _HomeScreenState extends State<HomeScreen> {
         _openLoto();
       case 'jackpot':
         _openJackpot();
+      case 'challenges':
+        _openChallenges();
+      case 'pronostics':
+        _openPronostics();
       case 'football':
         _openFootball();
     }
@@ -508,6 +520,8 @@ class _HomeScreenState extends State<HomeScreen> {
     final footballEnabled = config.isGameEnabled('football');
     final slotsEnabled = config.isGameEnabled('slots');
     final tournamentsEnabled = config.isGameEnabled('tournaments');
+    final challengesEnabled = config.isGameEnabled('challenges');
+    final pronosticsEnabled = config.isGameEnabled('pronostics');
     final showTournamentBanner = tournamentsEnabled;
 
     return [
@@ -608,6 +622,26 @@ class _HomeScreenState extends State<HomeScreen> {
       if (showTournamentBanner) ...[
         _TournamentBanner(onTap: _openTournaments),
         const SizedBox(height: 14),
+      ],
+      if (challengesEnabled) ...[
+        _QuickRow(
+          icon: Icons.emoji_events_rounded,
+          title: 'Défis 1v1',
+          subtitle: 'Échecs avec mise : le vainqueur empoche la cagnotte',
+          accent: const Color(0xFF64B5F6),
+          onTap: _openChallenges,
+        ),
+        const SizedBox(height: 12),
+      ],
+      if (pronosticsEnabled) ...[
+        _QuickRow(
+          icon: Icons.quiz_rounded,
+          title: 'Concours de pronostics',
+          subtitle: 'Pronostiquez le 1/X/2 et gagnez la dotation',
+          accent: const Color(0xFFF06292),
+          onTap: _openPronostics,
+        ),
+        const SizedBox(height: 12),
       ],
       if (footballEnabled) ...[
         _QuickRow(

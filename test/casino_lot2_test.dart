@@ -261,7 +261,7 @@ void main() {
     for (final key in ['virtual', 'loto', 'jackpot']) {
       expect(PublicAppConfig.gameKeys, contains(key));
     }
-    expect(PublicAppConfig.gameKeys, hasLength(13));
+    expect(PublicAppConfig.gameKeys, hasLength(15));
 
     final parsed = PublicAppConfig.fromResponse({
       'success': true,
@@ -279,12 +279,16 @@ void main() {
         'jackpot': false,
         'football': true,
         'tournaments': true,
+        'challenges': false,
+        'pronostics': true,
       },
     });
     expect(parsed.isGameEnabled('virtual'), isFalse);
     expect(parsed.isGameEnabled('loto'), isTrue);
     expect(parsed.isGameEnabled('jackpot'), isFalse);
     expect(parsed.isGameEnabled('football'), isTrue);
+    expect(parsed.isGameEnabled('challenges'), isFalse);
+    expect(parsed.isGameEnabled('pronostics'), isTrue);
     expect(parsed.allGamesDisabled, isFalse);
     expect(
       PublicAppConfig.fromResponse({

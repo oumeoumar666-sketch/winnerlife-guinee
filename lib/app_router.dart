@@ -10,8 +10,11 @@ import 'casino/roulette_screen.dart';
 import 'casino/slots_screen.dart';
 import 'casino/virtual_screen.dart';
 import 'casino/wheel_screen.dart';
+import 'challenges/challenges_screen.dart';
 import 'football/football_screen.dart';
 import 'game/online_chess_screen.dart';
+import 'pronostics/pronostic_detail_screen.dart';
+import 'pronostics/pronostics_screen.dart';
 import 'routes.dart';
 import 'screens/auth_screen.dart';
 import 'screens/competition_screen.dart';
@@ -146,6 +149,19 @@ class AppRouter {
 
       case AppRoutes.football:
         return _page(const FootballScreen(), settings);
+
+      case AppRoutes.challenges:
+        return _page(const ChallengesScreen(), settings);
+
+      case AppRoutes.pronostics:
+        return _page(const PronosticsScreen(), settings);
+
+      case AppRoutes.pronostic:
+        final id = settings.arguments;
+        if (id is String && id.isNotEmpty) {
+          return _page(PronosticDetailScreen(contestId: id), settings);
+        }
+        return _page(const PronosticsScreen(), settings);
 
       case AppRoutes.gdevelop:
         final args = settings.arguments;

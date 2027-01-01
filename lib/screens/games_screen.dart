@@ -45,6 +45,10 @@ class GamesScreen extends StatelessWidget {
         Navigator.pushNamed(context, AppRoutes.loto);
       case 'jackpot':
         Navigator.pushNamed(context, AppRoutes.jackpot);
+      case 'challenges':
+        Navigator.pushNamed(context, AppRoutes.challenges);
+      case 'pronostics':
+        Navigator.pushNamed(context, AppRoutes.pronostics);
       case 'football':
         Navigator.pushNamed(context, AppRoutes.football);
     }
@@ -147,6 +151,28 @@ class GamesScreen extends StatelessWidget {
             subtitle: '1X2, double chance, plus ou moins de buts',
             tag: 'GNF',
             onTap: () => Navigator.pushNamed(context, AppRoutes.football),
+          ),
+          const SizedBox(height: 18),
+          _GameModeCard(
+            key: const Key('games-pronostics'),
+            icon: Icons.quiz_rounded,
+            accent: const Color(0xFFF06292),
+            title: 'Concours de pronostics',
+            subtitle: 'Pronostiquez le 1/X/2 des matchs et gagnez la dotation',
+            tag: 'CONCOURS',
+            onTap: () => Navigator.pushNamed(context, AppRoutes.pronostics),
+          ),
+          const SizedBox(height: 26),
+          const SectionHeader(title: 'Défis 1v1'),
+          const SizedBox(height: 12),
+          _GameModeCard(
+            key: const Key('games-challenges'),
+            icon: Icons.emoji_events_rounded,
+            accent: const Color(0xFF64B5F6),
+            title: 'Défis 1v1',
+            subtitle: 'Échecs avec mise : le vainqueur empoche la cagnotte',
+            tag: 'P2P',
+            onTap: () => Navigator.pushNamed(context, AppRoutes.challenges),
           ),
           const SizedBox(height: 26),
           const SectionHeader(title: 'Parties de stratégie'),

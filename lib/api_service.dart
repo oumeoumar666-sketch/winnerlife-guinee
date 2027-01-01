@@ -679,6 +679,124 @@ class ApiService {
       _get('/casino/jackpot');
 
   // ---------------------------------------------------------------------
+  // Défis 1v1 sur échecs (Lot 3)
+  // ---------------------------------------------------------------------
+
+  /// Configuration publique des défis (mise min/max, temps par coup, commission).
+  static Future<Map<String, dynamic>> fetchChallengeConfig() =>
+      _get('/challenges/config');
+
+  /// Défis ouverts des autres joueurs, défis du joueur et solde à jour.
+  static Future<Map<String, dynamic>> fetchChallenges({int limit = 50}) async {
+    if (!isAuthenticated) {
+      return const {
+        'success': false,
+        'error': 'Connectez-vous pour voir les défis.',
+        'open': <Map<String, dynamic>>[],
+        'mine': <Map<String, dynamic>>[],
+      };
+    }
+    return _get('/challenges?limit=$limit');
+  }
+
+  /// Détail d'un défi.
+  static Future<Map<String, dynamic>> fetchChallenge(String challengeId) async {
+    if (!isAuthenticated) {
+      return const {'success': false, 'error': 'Vous n\'êtes pas connecté.'};
+    }
+    return _get('/challenges/${Uri.encodeComponent(challengeId)}');
+  }
+
+  /// Crée un défi 1v1 : la mise est mise sous séquestre par le serveur.
+  /// La clé d'idempotence est obligatoire.
+  static Future<Map<String, dynamic>> createChallenge({
+    required int stakeGNF,
+    int? perMoveMs,
+    String? idempotencyKey,
+  }) {
+    return _post(
+      '/challenges',
+      {'stakeGNF': stakeGNF, 'perMoveMs': ?perMoveMs},
+      idempotencyKey: idempotencyKey,
+    );
+  }
+
+  /// Accepte un défi ouvert : la mise de l'adversaire est débitée et la partie
+  /// d'échecs est créée côté serveur (`gameId` renvoyé). La clé d'idempotence
+  /// est obligatoire.
+  static Future<Map<String, dynamic>> acceptChallenge(
+    String challengeId, {
+    String? idempotencyKey,
+  }) {
+    return _post(
+      '/challenges/${Uri.encodeComponent(challengeId)}/accept',
+      const {},
+      idempotencyKey: idempotencyKey,
+    );
+  }
+
+  /// Annule un défi encore ouvert : la mise du créateur est remboursée.
+  static Future<Map<String, dynamic>> cancelChallenge(String challengeId) {
+    return _post(
+      '/challenges/${Uri.encodeComponent(challengeId)}/cancel',
+      const {},
+    );
+  }
+
+  // ---------------------------------------------------------------------
+  // Concours de pronostics football (Lot 3)
+  // ---------------------------------------------------------------------
+
+  /// Configuration publique des concours (points par pronostic exact, parts).
+  static Future<Map<String, dynamic>> fetchPronosticConfig() =>
+      _get('/pronostics/config');
+
+  /// Concours de pronostics publics, filtrables par statut.
+  static Future<Map<String, dynamic>> fetchPronosticContests({
+    String? status,
+    int limit = 50,
+  }) {
+    final query = StringBuffer('?limit=$limit');
+    if (status != null && status.isNotEmpty) {
+      query.write('&status=${Uri.encodeQueryComponent(status)}');
+    }
+    return _get('/pronostics$query');
+  }
+
+  /// Bulletins du joueur connecté (statut et titre du concours inclus).
+  static Future<Map<String, dynamic>> fetchMyPronosticEntries({
+    int limit = 50,
+  }) async {
+    if (!isAuthenticated) {
+      return const {
+        'success': false,
+        'error': 'Vous n\'êtes pas connecté.',
+        'entries': <Map<String, dynamic>>[],
+      };
+    }
+    return _get('/pronostics/mine?limit=$limit');
+  }
+
+  /// Détail d'un concours : matchs, bulletin du joueur et classement (dévoilé
+  /// uniquement une fois le concours réglé).
+  static Future<Map<String, dynamic>> fetchPronosticContest(String contestId) =>
+      _get('/pronostics/${Uri.encodeComponent(contestId)}');
+
+  /// Enregistre un bulletin 1/X/2 couvrant tous les matchs du concours. La clé
+  /// d'idempotence est obligatoire : le serveur ne débite jamais deux fois.
+  static Future<Map<String, dynamic>> enterPronosticContest({
+    required String contestId,
+    required Map<String, String> predictions,
+    String? idempotencyKey,
+  }) {
+    return _post(
+      '/pronostics/${Uri.encodeComponent(contestId)}/entries',
+      {'predictions': predictions},
+      idempotencyKey: idempotencyKey,
+    );
+  }
+
+  // ---------------------------------------------------------------------
   // Paris sportifs football
   // ---------------------------------------------------------------------
 

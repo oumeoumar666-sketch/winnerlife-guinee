@@ -55,6 +55,8 @@ String gameLabel(String? code) {
     'jackpot' => 'Jackpot progressif',
     'football' => 'Football',
     'tournaments' => 'Tournois',
+    'challenges' => 'Défis 1v1',
+    'pronostics' => 'Concours de pronostics',
     null || '' => 'Jeu',
     _ => code,
   };
@@ -82,9 +84,68 @@ String transactionKindLabel(String? kind) {
     'jackpot' => 'Gain jackpot',
     'football_bet' => 'Pari football',
     'football_cashout' => 'Cashout football',
+    'challenge_escrow' => 'Mise de défi',
+    'challenge_payout' => 'Gain de défi',
+    'challenge_refund' => 'Remboursement de défi',
+    'pronostic_entry' => 'Engagement pronostics',
+    'pronostic_prize' => 'Gain de pronostics',
+    'pronostic_refund' => 'Remboursement pronostics',
     'signup_bonus' => 'Bonus d’inscription',
     'promo_code' => 'Code promo',
     _ => 'Opération',
+  };
+}
+
+String challengeStatusLabel(String? status) {
+  return switch (status) {
+    'open' => 'En attente d’un adversaire',
+    'playing' => 'Partie en cours',
+    'finished' => 'Terminé',
+    'cancelled' => 'Annulé',
+    'expired' => 'Expiré',
+    _ => 'Statut inconnu',
+  };
+}
+
+String challengeResultLabel(String? result) {
+  return switch (result) {
+    'creator_win' => 'Victoire du créateur',
+    'opponent_win' => 'Victoire de l’adversaire',
+    'draw' => 'Match nul',
+    'cancelled' => 'Annulé',
+    'expired' => 'Expiré',
+    null || '' => '',
+    _ => result,
+  };
+}
+
+String pronosticStatusLabel(String? status) {
+  return switch (status) {
+    'open' => 'Pronostics ouverts',
+    'closed' => 'Clôturé',
+    'settled' => 'Réglé',
+    'cancelled' => 'Annulé',
+    _ => 'Statut inconnu',
+  };
+}
+
+/// Libellé 1/X/2 d'un pronostic (`home`, `draw`, `away`).
+String pronosticSelectionLabel(String? selection) {
+  return switch (selection) {
+    'home' => '1 · Domicile',
+    'draw' => 'X · Nul',
+    'away' => '2 · Extérieur',
+    _ => '—',
+  };
+}
+
+/// Version courte d'un pronostic : `1`, `X` ou `2`.
+String pronosticSelectionShort(String? selection) {
+  return switch (selection) {
+    'home' => '1',
+    'draw' => 'X',
+    'away' => '2',
+    _ => '—',
   };
 }
 
