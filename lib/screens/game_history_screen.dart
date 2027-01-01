@@ -176,8 +176,8 @@ class _StatsCard extends StatelessWidget {
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(18),
-        gradient: AppColors.nightGradient,
-        border: Border.all(color: AppColors.gold.withValues(alpha: 0.24)),
+        gradient: AppColors.heroGradient,
+        border: Border.all(color: Colors.white.withValues(alpha: 0.25)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -198,7 +198,7 @@ class _StatsCard extends StatelessWidget {
                   label: Text('#$rank'),
                   backgroundColor: Colors.white,
                   labelStyle: const TextStyle(
-                    color: Color(0xFF21180A),
+                    color: AppColors.cream,
                     fontWeight: FontWeight.bold,
                   ),
                   visualDensity: VisualDensity.compact,

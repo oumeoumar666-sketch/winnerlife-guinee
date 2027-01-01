@@ -1,51 +1,96 @@
 import 'package:flutter/material.dart';
 
-/// Palette « Nuit d'Or » de WinnerLife.
+/// Palette bleu et blanc de WinnerLife.
 ///
-/// Fond nocturne, surfaces profondes et accents or : l'interface met en avant
-/// les visuels des jeux sans jamais concurrencer les chiffres du portefeuille.
+/// Fond clair bleuté, surfaces blanches et accent bleu : l'interface reste
+/// lumineuse et lisible, tout en mettant en avant les visuels des jeux et les
+/// chiffres du portefeuille. Les noms historiques (`gold`, `cream`, `midnight`,
+/// …) sont conservés pour ne pas casser les écrans existants.
 class AppColors {
   AppColors._();
 
-  static const Color midnight = Color(0xFF0A0711);
-  static const Color night = Color(0xFF100B19);
-  static const Color surface = Color(0xFF171120);
-  static const Color surfaceHigh = Color(0xFF21182E);
-  static const Color gold = Color(0xFFE9C46A);
-  static const Color goldDeep = Color(0xFFC9972E);
-  static const Color cream = Color(0xFFF9F4E8);
-  static const Color muted = Color(0xFFA79FB8);
-  static const Color violet = Color(0xFF8C6BFF);
-  static const Color green = Color(0xFF4ADEA0);
-  static const Color red = Color(0xFFFF6B6B);
-  static const Color border = Color(0x1FFFFFFF);
+  /// Fond général bleu très clair.
+  static const Color midnight = Color(0xFFF2F7FF);
 
+  /// Surface blanche (barres, cartes, feuilles).
+  static const Color night = Color(0xFFFFFFFF);
+
+  /// Surface principale des cartes.
+  static const Color surface = Color(0xFFFFFFFF);
+
+  /// Surface secondaire bleu clair (champs, zones en retrait).
+  static const Color surfaceHigh = Color(0xFFE9F2FF);
+
+  /// Accent principal bleu (anciennement « or »).
+  static const Color gold = Color(0xFF1D5BFF);
+
+  /// Accent bleu profond (dégradés, états pressés).
+  static const Color goldDeep = Color(0xFF0F3FCC);
+
+  /// Texte principal bleu nuit.
+  static const Color cream = Color(0xFF0E1B3A);
+
+  /// Texte secondaire gris-bleu (contraste AA sur blanc).
+  static const Color muted = Color(0xFF5B6C8F);
+
+  /// Accent secondaire bleu indigo.
+  static const Color violet = Color(0xFF4F6BFF);
+
+  /// Gains et validations (vert lisible sur fond clair).
+  static const Color green = Color(0xFF0A7F57);
+
+  /// Erreurs et pertes (rouge lisible sur fond clair).
+  static const Color red = Color(0xFFD92D20);
+
+  /// Bordures et séparateurs bleutés discrets.
+  static const Color border = Color(0x1F1D5BFF);
+
+  /// Texte et icônes sur accent bleu plein.
+  static const Color onPrimary = Colors.white;
+
+  /// Texte secondaire sur bandeau bleu profond.
+  static const Color heroMuted = Color(0xFFD6E4FF);
+
+  /// Dégradé d'accent bleu (logos, boutons vedettes, bandeaux).
   static const LinearGradient goldGradient = LinearGradient(
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
-    colors: [Color(0xFFF6DF9B), gold, goldDeep],
+    colors: [Color(0xFF4C86FF), gold, goldDeep],
   );
 
+  /// Dégradé clair bleu et blanc des cartes mises en avant.
   static const LinearGradient nightGradient = LinearGradient(
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
-    colors: [Color(0xFF2A1B3D), Color(0xFF130E1D), Color(0xFF0A0711)],
+    colors: [Color(0xFFE3EEFF), Color(0xFFF4F8FF), Color(0xFFFFFFFF)],
   );
 
+  /// Dégradé bleu profond réservé aux cartes « héro » à texte blanc
+  /// (portefeuille, bilan, bannière tournoi).
+  static const LinearGradient heroGradient = LinearGradient(
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+    colors: [Color(0xFF0F3FCC), Color(0xFF1D5BFF), Color(0xFF3E7BFF)],
+  );
+
+  /// Halo bleu très discret en arrière-plan des écrans.
   static const RadialGradient glow = RadialGradient(
     center: Alignment(-0.7, -0.9),
     radius: 1.3,
-    colors: [Color(0x335B3A8C), Color(0x000A0711)],
+    colors: [Color(0x261D5BFF), Color(0x00F2F7FF)],
   );
 }
 
 class AppTheme {
   AppTheme._();
 
-  static ThemeData dark() {
-    const scheme = ColorScheme.dark(
+  /// Thème clair bleu et blanc de l'application.
+  static ThemeData light() {
+    final scheme = ColorScheme.fromSeed(
+      seedColor: AppColors.gold,
+      brightness: Brightness.light,
       primary: AppColors.gold,
-      onPrimary: Color(0xFF21180A),
+      onPrimary: AppColors.onPrimary,
       secondary: AppColors.violet,
       onSecondary: Colors.white,
       surface: AppColors.surface,
@@ -56,7 +101,7 @@ class AppTheme {
 
     final base = ThemeData(
       useMaterial3: true,
-      brightness: Brightness.dark,
+      brightness: Brightness.light,
       colorScheme: scheme,
       scaffoldBackgroundColor: AppColors.midnight,
     );
@@ -67,21 +112,26 @@ class AppTheme {
           displaySmall: base.textTheme.displaySmall?.copyWith(
             fontWeight: FontWeight.w900,
             letterSpacing: -1.4,
+            color: AppColors.cream,
           ),
           headlineMedium: base.textTheme.headlineMedium?.copyWith(
             fontWeight: FontWeight.w900,
             letterSpacing: -1.1,
+            color: AppColors.cream,
           ),
           headlineSmall: base.textTheme.headlineSmall?.copyWith(
             fontWeight: FontWeight.w800,
             letterSpacing: -0.7,
+            color: AppColors.cream,
           ),
           titleLarge: base.textTheme.titleLarge?.copyWith(
             fontWeight: FontWeight.w800,
             letterSpacing: -0.4,
+            color: AppColors.cream,
           ),
           titleMedium: base.textTheme.titleMedium?.copyWith(
             fontWeight: FontWeight.w700,
+            color: AppColors.cream,
           ),
           labelLarge: base.textTheme.labelLarge?.copyWith(
             fontWeight: FontWeight.w800,
@@ -113,14 +163,16 @@ class AppTheme {
           side: const BorderSide(color: AppColors.border),
         ),
       ),
-      dividerTheme: DividerThemeData(
-        color: Colors.white.withValues(alpha: 0.07),
+      dividerTheme: const DividerThemeData(
+        color: AppColors.border,
         thickness: 1,
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
           backgroundColor: AppColors.gold,
-          foregroundColor: const Color(0xFF21180A),
+          foregroundColor: AppColors.onPrimary,
+          disabledBackgroundColor: AppColors.gold.withValues(alpha: 0.35),
+          disabledForegroundColor: Colors.white70,
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 15),
           textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
           shape: RoundedRectangleBorder(
@@ -130,8 +182,8 @@ class AppTheme {
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
-          foregroundColor: AppColors.cream,
-          side: const BorderSide(color: Color(0x3DFFFFFF)),
+          foregroundColor: AppColors.gold,
+          side: BorderSide(color: AppColors.gold.withValues(alpha: 0.45)),
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 15),
           textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
           shape: RoundedRectangleBorder(
@@ -173,7 +225,7 @@ class AppTheme {
       navigationBarTheme: NavigationBarThemeData(
         backgroundColor: AppColors.night,
         surfaceTintColor: Colors.transparent,
-        indicatorColor: AppColors.gold.withValues(alpha: 0.16),
+        indicatorColor: AppColors.gold.withValues(alpha: 0.14),
         height: 68,
         labelTextStyle: WidgetStateProperty.resolveWith(
           (states) => TextStyle(
@@ -196,8 +248,9 @@ class AppTheme {
         ),
       ),
       snackBarTheme: SnackBarThemeData(
-        backgroundColor: AppColors.surfaceHigh,
-        contentTextStyle: const TextStyle(color: AppColors.cream),
+        backgroundColor: AppColors.cream,
+        contentTextStyle: const TextStyle(color: Colors.white),
+        actionTextColor: const Color(0xFF9CC0FF),
         behavior: SnackBarBehavior.floating,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
       ),
@@ -215,4 +268,8 @@ class AppTheme {
       ),
     );
   }
+
+  /// Ancien nom conservé pour les tests et écrans existants : renvoie le thème
+  /// clair bleu et blanc.
+  static ThemeData dark() => light();
 }

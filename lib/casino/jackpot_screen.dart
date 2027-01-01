@@ -129,14 +129,14 @@ class _JackpotScreenState extends State<JackpotScreen> {
         gradient: const LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [Color(0xFF4A3410), Color(0xFF21182E), Color(0xFF120D1B)],
+          colors: [Color(0xFFFFF1CC), Color(0xFFFFFFFF), Color(0xFFE9F2FF)],
         ),
         border: Border.all(color: AppColors.gold.withValues(alpha: 0.45)),
-        boxShadow: const [
+        boxShadow: [
           BoxShadow(
-            color: Color(0x33000000),
+            color: AppColors.gold.withValues(alpha: 0.16),
             blurRadius: 16,
-            offset: Offset(0, 8),
+            offset: const Offset(0, 8),
           ),
         ],
       ),
@@ -552,9 +552,9 @@ class _JackpotChip extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.07),
+        color: Colors.white.withValues(alpha: 0.78),
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.10)),
+        border: Border.all(color: AppColors.border),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,

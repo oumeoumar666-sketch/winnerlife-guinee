@@ -46,7 +46,7 @@ class WinnerLifeApp extends StatelessWidget {
     return MaterialApp(
       title: 'WinnerLife Guinée - Gaming & Paris',
       debugShowCheckedModeBanner: false,
-      theme: AppTheme.dark(),
+      theme: AppTheme.light(),
       // PC : la souris fait défiler les listes (clic glissé + molette).
       scrollBehavior: const WinnerLifeScrollBehavior(),
       // PC et tablette : contenu centré, largeur limitée à 640 px.

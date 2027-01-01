@@ -731,7 +731,7 @@ class _FootballMatchScreenState extends State<FootballMatchScreen>
                           height: 16,
                           child: CircularProgressIndicator(
                             strokeWidth: 2,
-                            color: Color(0xFF21180A),
+                            color: AppColors.onPrimary,
                           ),
                         ),
                         SizedBox(width: 10),

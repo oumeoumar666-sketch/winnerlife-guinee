@@ -84,9 +84,9 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
                 border: Border.all(color: AppColors.border),
                 boxShadow: [
                   BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.5),
+                    color: AppColors.gold.withValues(alpha: 0.22),
                     blurRadius: 26,
-                    offset: const Offset(0, 12),
+                    offset: const Offset(0, 10),
                   ),
                 ],
               ),
@@ -185,7 +185,7 @@ class _NavItem extends StatelessWidget {
                       child: Text(
                         badge > 9 ? '9+' : '$badge',
                         style: const TextStyle(
-                          color: Color(0xFF21180A),
+                          color: AppColors.onPrimary,
                           fontSize: 9,
                           fontWeight: FontWeight.w900,
                           height: 1.15,

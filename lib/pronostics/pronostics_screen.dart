@@ -142,9 +142,9 @@ class _PronosticsScreenState extends State<PronosticsScreen> {
         gradient: const LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [Color(0xFF3B1F33), Color(0xFF171120)],
+          colors: [Color(0xFFFFE6EE), Color(0xFFFFFFFF)],
         ),
-        border: Border.all(color: const Color(0xFFF06292).withValues(alpha: 0.4)),
+        border: Border.all(color: const Color(0xFFD81B60).withValues(alpha: 0.4)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -155,12 +155,12 @@ class _PronosticsScreenState extends State<PronosticsScreen> {
                 width: 38,
                 height: 38,
                 decoration: BoxDecoration(
-                  color: const Color(0xFFF06292).withValues(alpha: 0.16),
+                  color: const Color(0xFFD81B60).withValues(alpha: 0.16),
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: const Icon(
                   Icons.quiz_rounded,
-                  color: Color(0xFFF06292),
+                  color: Color(0xFFD81B60),
                   size: 21,
                 ),
               ),
@@ -316,7 +316,7 @@ class _PronosticsScreenState extends State<PronosticsScreen> {
                         style: TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.w700,
-                          color: Color(0xFFF06292),
+                          color: Color(0xFFD81B60),
                         ),
                       ),
                     ),
@@ -624,9 +624,9 @@ class _PayoutChip extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.07),
+        color: Colors.white.withValues(alpha: 0.78),
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.10)),
+        border: Border.all(color: AppColors.border),
       ),
       child: Text(
         label,

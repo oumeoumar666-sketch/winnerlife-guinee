@@ -349,7 +349,7 @@ class _LotoScreenState extends State<LotoScreen> {
         gradient: const LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [Color(0xFF3A2030), Color(0xFF171120)],
+          colors: [Color(0xFFE8EEFF), Color(0xFFFFFFFF)],
         ),
         border: Border.all(color: AppColors.gold.withValues(alpha: 0.35)),
       ),
@@ -501,7 +501,7 @@ class _LotoScreenState extends State<LotoScreen> {
                             style: const TextStyle(
                               fontSize: 11,
                               fontWeight: FontWeight.w900,
-                              color: Color(0xFF21180A),
+                              color: AppColors.onPrimary,
                             ),
                           ),
                         ),
@@ -1215,7 +1215,7 @@ class _LotoNumberCell extends StatelessWidget {
         ? AppColors.gold
         : AppColors.surfaceHigh.withValues(alpha: dimmed ? 0.5 : 1);
     final foreground = selected
-        ? const Color(0xFF21180A)
+        ? AppColors.onPrimary
         : dimmed
         ? AppColors.muted.withValues(alpha: 0.55)
         : AppColors.cream;

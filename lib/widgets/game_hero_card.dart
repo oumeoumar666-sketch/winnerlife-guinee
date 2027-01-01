@@ -162,7 +162,7 @@ class GameHeroCard extends StatelessWidget {
                       ),
                       child: const Icon(
                         Icons.play_arrow_rounded,
-                        color: Color(0xFF21180A),
+                        color: AppColors.onPrimary,
                         size: 27,
                       ),
                     ),

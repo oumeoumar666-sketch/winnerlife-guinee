@@ -156,7 +156,7 @@ class GamesScreen extends StatelessWidget {
           _GameModeCard(
             key: const Key('games-pronostics'),
             icon: Icons.quiz_rounded,
-            accent: const Color(0xFFF06292),
+            accent: const Color(0xFFD81B60),
             title: 'Concours de pronostics',
             subtitle: 'Pronostiquez le 1/X/2 des matchs et gagnez la dotation',
             tag: 'CONCOURS',
@@ -168,7 +168,7 @@ class GamesScreen extends StatelessWidget {
           _GameModeCard(
             key: const Key('games-challenges'),
             icon: Icons.emoji_events_rounded,
-            accent: const Color(0xFF64B5F6),
+            accent: const Color(0xFF1E88E5),
             title: 'Défis 1v1',
             subtitle: 'Échecs avec mise : le vainqueur empoche la cagnotte',
             tag: 'P2P',

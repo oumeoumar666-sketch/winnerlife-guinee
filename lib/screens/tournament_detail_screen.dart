@@ -224,8 +224,8 @@ class _TournamentDetailScreenState extends State<TournamentDetailScreen> {
           padding: const EdgeInsets.all(20),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(20),
-            gradient: AppColors.nightGradient,
-            border: Border.all(color: AppColors.gold.withValues(alpha: 0.24)),
+            gradient: AppColors.heroGradient,
+            border: Border.all(color: Colors.white.withValues(alpha: 0.25)),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,

@@ -10,7 +10,7 @@ const double kAppFrameBreakpoint = 720;
 
 /// Encadre l'application sur les grands écrans (navigateur PC, tablette) :
 /// le contenu garde une largeur confortable et reste centré sur le fond
-/// « Nuit d'Or ». Sur téléphone, l'enfant est rendu tel quel, pleine largeur.
+/// bleu et blanc. Sur téléphone, l'enfant est rendu tel quel, pleine largeur.
 class AppFrame extends StatelessWidget {
   const AppFrame({super.key, required this.child});
 
@@ -39,7 +39,7 @@ class AppFrame extends StatelessWidget {
               ),
               boxShadow: [
                 BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.55),
+                  color: AppColors.gold.withValues(alpha: 0.10),
                   blurRadius: 40,
                   spreadRadius: 4,
                 ),

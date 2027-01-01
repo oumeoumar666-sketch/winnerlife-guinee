@@ -828,7 +828,7 @@ class _FootballSlipPanelState extends State<FootballSlipPanel> {
                     height: 16,
                     child: CircularProgressIndicator(
                       strokeWidth: 2,
-                      color: Color(0xFF21180A),
+                      color: AppColors.onPrimary,
                     ),
                   ),
                   SizedBox(width: 10),
@@ -1200,7 +1200,7 @@ class _SingleCouponCardState extends State<_SingleCouponCard> {
                       height: 16,
                       child: CircularProgressIndicator(
                         strokeWidth: 2,
-                        color: Color(0xFF21180A),
+                        color: AppColors.onPrimary,
                       ),
                     )
                   : Text('Valider le pari simple · ${formatGnf(_amount)}'),

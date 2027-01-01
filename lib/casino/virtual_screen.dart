@@ -416,7 +416,7 @@ class _VirtualScreenState extends State<VirtualScreen> {
         gradient: const LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [Color(0xFF143A44), Color(0xFF171120)],
+          colors: [Color(0xFFE0F4F6), Color(0xFFFFFFFF)],
         ),
         border: Border.all(color: accent.withValues(alpha: 0.35)),
       ),

@@ -30,7 +30,7 @@ class TournamentStatusChip extends StatelessWidget {
         tournamentStatusLabel(status),
         style: TextStyle(
           fontSize: 11,
-          color: _color.shade300,
+          color: _color.shade700,
           fontWeight: FontWeight.bold,
         ),
       ),

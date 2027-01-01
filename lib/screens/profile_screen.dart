@@ -742,7 +742,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         border: Border.all(color: AppColors.gold.withValues(alpha: 0.24)),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.35),
+            color: AppColors.gold.withValues(alpha: 0.14),
             blurRadius: 24,
             offset: const Offset(0, 12),
           ),
@@ -1407,7 +1407,7 @@ class _LinkSpinner extends StatelessWidget {
       width: 18,
       child: CircularProgressIndicator(
         strokeWidth: 2,
-        color: Color(0xFF21180A),
+        color: AppColors.onPrimary,
       ),
     );
   }

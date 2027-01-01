@@ -580,7 +580,7 @@ class _KycVerificationScreenState extends State<KycVerificationScreen> {
                 height: 22,
                 child: CircularProgressIndicator(
                   strokeWidth: 2,
-                  color: Color(0xFF21180A),
+                  color: AppColors.onPrimary,
                 ),
               )
             : const Text(

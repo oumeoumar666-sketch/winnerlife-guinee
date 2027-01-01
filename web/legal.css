@@ -1,11 +1,11 @@
 /* Pages légales statiques de WinnerLife — accessibles sans JavaScript. */
 :root {
-  --midnight: #0A0711;
-  --surface: #171120;
-  --gold: #E9C46A;
-  --cream: #F9F4E8;
-  --muted: #A79FB8;
-  --border: rgba(255, 255, 255, 0.12);
+  --midnight: #F2F7FF;
+  --surface: #FFFFFF;
+  --gold: #1D5BFF;
+  --cream: #0E1B3A;
+  --muted: #5B6C8F;
+  --border: rgba(29, 91, 255, 0.14);
 }
 
 * { box-sizing: border-box; }
@@ -21,7 +21,7 @@ html, body {
 
 body {
   background:
-    radial-gradient(circle at 15% 0%, rgba(91, 58, 140, 0.3), transparent 55%),
+    radial-gradient(circle at 15% 0%, rgba(29, 91, 255, 0.12), transparent 55%),
     var(--midnight);
   min-height: 100vh;
 }
@@ -62,12 +62,12 @@ body {
   text-decoration: none;
   font-size: 13px;
   font-weight: 700;
-  border: 1px solid rgba(233, 196, 106, 0.35);
+  border: 1px solid rgba(29, 91, 255, 0.35);
   border-radius: 999px;
   padding: 7px 13px;
 }
 
-.wl-back:hover { background: rgba(233, 196, 106, 0.12); }
+.wl-back:hover { background: rgba(29, 91, 255, 0.10); }
 
 h1 {
   color: var(--cream);
@@ -101,14 +101,14 @@ h1 {
 .wl-card p {
   margin: 0 0 10px;
   font-size: 14px;
-  color: #E7E0D2;
+  color: #24365E;
 }
 
 .wl-card ul {
   margin: 0 0 10px;
   padding-left: 20px;
   font-size: 14px;
-  color: #E7E0D2;
+  color: #24365E;
 }
 
 .wl-card li { margin-bottom: 6px; }
@@ -119,8 +119,8 @@ h1 {
 }
 
 .wl-warning {
-  background: rgba(233, 196, 106, 0.08);
-  border: 1px solid rgba(233, 196, 106, 0.25);
+  background: rgba(255, 179, 0, 0.10);
+  border: 1px solid rgba(230, 140, 0, 0.35);
   border-radius: 16px;
   padding: 14px 16px;
   color: var(--cream);

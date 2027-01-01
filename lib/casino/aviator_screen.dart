@@ -666,7 +666,7 @@ class _AviatorScreenState extends State<AviatorScreen>
     var label = '';
     VoidCallback? action;
     var background = AppColors.gold;
-    var foreground = const Color(0xFF21180A);
+    var foreground = AppColors.onPrimary;
 
     if (_loading) {
       label = 'Connexion au serveur…';

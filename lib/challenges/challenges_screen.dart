@@ -292,12 +292,12 @@ class _ChallengesScreenState extends State<ChallengesScreen> {
               width: 72,
               height: 72,
               decoration: BoxDecoration(
-                color: const Color(0xFF64B5F6).withValues(alpha: 0.14),
+                color: const Color(0xFF1565C0).withValues(alpha: 0.14),
                 shape: BoxShape.circle,
               ),
               child: const Icon(
                 Icons.emoji_events_rounded,
-                color: Color(0xFF64B5F6),
+                color: Color(0xFF1565C0),
                 size: 36,
               ),
             ),
@@ -372,9 +372,9 @@ class _ChallengesScreenState extends State<ChallengesScreen> {
         gradient: const LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [Color(0xFF1E2A45), Color(0xFF171120)],
+          colors: [Color(0xFFE3EEFF), Color(0xFFFFFFFF)],
         ),
-        border: Border.all(color: const Color(0xFF64B5F6).withValues(alpha: 0.35)),
+        border: Border.all(color: const Color(0xFF1565C0).withValues(alpha: 0.35)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -385,12 +385,12 @@ class _ChallengesScreenState extends State<ChallengesScreen> {
                 width: 36,
                 height: 36,
                 decoration: BoxDecoration(
-                  color: const Color(0xFF64B5F6).withValues(alpha: 0.16),
+                  color: const Color(0xFF1565C0).withValues(alpha: 0.16),
                   borderRadius: BorderRadius.circular(11),
                 ),
                 child: const Icon(
                   Icons.emoji_events_rounded,
-                  color: Color(0xFF64B5F6),
+                  color: Color(0xFF1565C0),
                   size: 20,
                 ),
               ),
@@ -508,7 +508,7 @@ class _ChallengesScreenState extends State<ChallengesScreen> {
             width: double.infinity,
             padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
             decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.05),
+              color: AppColors.surfaceHigh,
               borderRadius: BorderRadius.circular(11),
               border: Border.all(color: AppColors.border),
             ),

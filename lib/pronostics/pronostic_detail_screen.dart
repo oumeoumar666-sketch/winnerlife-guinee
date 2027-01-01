@@ -224,9 +224,9 @@ class _PronosticDetailScreenState extends State<PronosticDetailScreen> {
         gradient: const LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [Color(0xFF3B1F33), Color(0xFF171120)],
+          colors: [Color(0xFFFFE6EE), Color(0xFFFFFFFF)],
         ),
-        border: Border.all(color: const Color(0xFFF06292).withValues(alpha: 0.38)),
+        border: Border.all(color: const Color(0xFFD81B60).withValues(alpha: 0.38)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -523,7 +523,7 @@ class _PronosticDetailScreenState extends State<PronosticDetailScreen> {
                 height: 24,
                 alignment: Alignment.center,
                 decoration: BoxDecoration(
-                  color: const Color(0xFFF06292).withValues(alpha: 0.14),
+                  color: const Color(0xFFD81B60).withValues(alpha: 0.14),
                   shape: BoxShape.circle,
                 ),
                 child: Text(
@@ -531,7 +531,7 @@ class _PronosticDetailScreenState extends State<PronosticDetailScreen> {
                   style: const TextStyle(
                     fontSize: 10,
                     fontWeight: FontWeight.w900,
-                    color: Color(0xFFF06292),
+                    color: Color(0xFFD81B60),
                   ),
                 ),
               ),

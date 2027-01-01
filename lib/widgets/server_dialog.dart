@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../services/server_settings.dart';
+import '../theme/app_theme.dart';
 
 /// Demande l'adresse du serveur WinnerLife.
 ///
@@ -93,7 +94,7 @@ Future<bool> showServerDialog(BuildContext context) async {
                       height: 18,
                       child: CircularProgressIndicator(
                         strokeWidth: 2,
-                        color: Color(0xFF21180A),
+                        color: AppColors.onPrimary,
                       ),
                     )
                   : const Text('Enregistrer'),

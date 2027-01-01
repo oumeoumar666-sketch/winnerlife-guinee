@@ -567,8 +567,8 @@ class _WalletScreenState extends State<WalletScreen>
     final status = pending.status;
     final inReview = status == 'manual_review';
     final statusColor = inReview
-        ? Colors.deepPurple.shade300
-        : Colors.orange.shade300;
+        ? Colors.deepPurple.shade700
+        : Colors.orange.shade800;
     final instructions = pending.instructions.isEmpty
         ? const [
             'Ouvrez la page de paiement sécurisée de l’opérateur.',
@@ -735,7 +735,7 @@ class _WalletScreenState extends State<WalletScreen>
                     style: TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.bold,
-                      color: Colors.orange.shade300,
+                      color: Colors.orange.shade800,
                     ),
                   ),
                 ),
@@ -761,7 +761,7 @@ class _WalletScreenState extends State<WalletScreen>
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Icon(Icons.lock_outline, color: Colors.blue.shade300, size: 18),
+              Icon(Icons.lock_outline, color: Colors.blue.shade700, size: 18),
               const SizedBox(width: 8),
               const Expanded(
                 child: Text(
@@ -819,7 +819,7 @@ class _WalletScreenState extends State<WalletScreen>
               backgroundColor: Colors.orange.withValues(alpha: 0.16),
               side: BorderSide.none,
               labelStyle: TextStyle(
-                color: Colors.orange.shade300,
+                color: Colors.orange.shade800,
                 fontWeight: FontWeight.bold,
               ),
             ),
@@ -938,7 +938,7 @@ class _WalletScreenState extends State<WalletScreen>
                     style: TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.bold,
-                      color: Colors.orange.shade300,
+                      color: Colors.orange.shade800,
                     ),
                   ),
                 ),
@@ -964,7 +964,7 @@ class _WalletScreenState extends State<WalletScreen>
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Icon(Icons.lock_outline, color: Colors.blue.shade300, size: 18),
+              Icon(Icons.lock_outline, color: Colors.blue.shade700, size: 18),
               const SizedBox(width: 8),
               const Expanded(
                 child: Text(
@@ -1164,8 +1164,8 @@ class _BalanceCard extends StatelessWidget {
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(18),
-        gradient: AppColors.nightGradient,
-        border: Border.all(color: AppColors.gold.withValues(alpha: 0.24)),
+        gradient: AppColors.heroGradient,
+        border: Border.all(color: Colors.white.withValues(alpha: 0.25)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1174,7 +1174,7 @@ class _BalanceCard extends StatelessWidget {
             children: [
               const Text(
                 'Solde disponible',
-                style: TextStyle(color: AppColors.muted, fontSize: 13),
+                style: TextStyle(color: AppColors.heroMuted, fontSize: 13),
               ),
               const Spacer(),
               IconButton(
@@ -1182,7 +1182,7 @@ class _BalanceCard extends StatelessWidget {
                 tooltip: 'Rafraîchir',
                 icon: const Icon(
                   Icons.refresh_rounded,
-                  color: AppColors.muted,
+                  color: AppColors.heroMuted,
                   size: 20,
                 ),
               ),
@@ -1294,7 +1294,7 @@ class _TransactionTile extends StatelessWidget {
               Text(
                 'Ajouter réf.',
                 style: TextStyle(
-                  color: Colors.orange.shade300,
+                  color: Colors.orange.shade800,
                   fontSize: 10,
                   fontWeight: FontWeight.bold,
                 ),
